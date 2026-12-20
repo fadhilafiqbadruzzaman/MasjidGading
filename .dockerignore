@@ -1,0 +1,15 @@
+.git
+.dart_tool
+build
+android
+ios
+linux
+macos
+windows
+test
+Dokumen
+Coretan
+BackendFastApi
+*.apk
+.idea
+

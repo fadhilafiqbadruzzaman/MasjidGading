@@ -1,0 +1,64 @@
+services:
+  db:
+    image: mariadb:10.11
+    container_name: masjidgading_db
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: masjid_bgc
+      MYSQL_USER: masjid_user
+      MYSQL_PASSWORD: masjid_password_2024
+      MYSQL_ROOT_PASSWORD: root_password_2024
+      TZ: Asia/Jakarta
+    ports:
+      - "3308:3306"
+    volumes:
+      - mariadb_data:/var/lib/mysql
+      - ./BackendFastApi/CadanganBasisData.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ./BackendFastApi
+      dockerfile: Dockerfile
+    container_name: masjidgading_api
+    restart: unless-stopped
+    env_file:
+      - ./BackendFastApi/.env
+    environment:
+      DATABASE_URL: mysql+pymysql://masjid_user:masjid_password_2024@db:3306/masjid_bgc
+      TZ: Asia/Jakarta
+    ports:
+      - "8000:8000"
+      - "8008:8000"
+    volumes:
+      - storage_data:/app/storage
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: masjidgading_web
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:8000/api
+      GOOGLE_CLIENT_ID: 66065694409-fr67h2ks34maamjvdcbs9tqhf1iabr5f.apps.googleusercontent.com
+      TZ: Asia/Jakarta
+    ports:
+      - "8088:80"
+    volumes:
+      - ./MasjidBGC-debug.apk:/var/www/html/MasjidBGC.apk:ro
+      - storage_data:/var/www/html/storage:ro
+    depends_on:
+      - api
+
+volumes:
+  mariadb_data:
+  storage_data:
+
