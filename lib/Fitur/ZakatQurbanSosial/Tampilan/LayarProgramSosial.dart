@@ -1,10 +1,7 @@
 // Halaman informasi dan pengajuan bantuan program sosial masjid.
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../../Aplikasi/Rute/DaftarRute.dart';
-import '../../../Inti/Konstanta/KonstantaApi.dart';
 import '../../../Inti/Jaringan/KlienApi.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatMataUang.dart';
@@ -211,7 +208,7 @@ class _SocialProgramScreenState extends State<SocialProgramScreen> with SingleTi
   }
 
   Widget _buildProgramsList() {
-    return RefreshIndicator(
+    return TactileRefreshIndicator(
       onRefresh: _fetchSocialPrograms,
       child: _isLoadingPrograms
           ? const Center(child: CircularProgressIndicator())
@@ -372,7 +369,9 @@ class _SocialProgramScreenState extends State<SocialProgramScreen> with SingleTi
                       itemBuilder: (context, index) {
                         final item = _myApplications[index];
                         final status = item['status'] as String? ?? 'pending';
-                        final programTitle = item['program']?['title'] ?? 'Program Bantuan Sosial';
+                        final programTitle = item['program_name']?.toString() ??
+                            item['program']?['title']?.toString() ??
+                            'Program Bantuan Sosial';
                         final requestedAmount = item['requested_amount'];
                         final reason = item['reason'] ?? '';
                         final notes = item['notes'];
@@ -494,67 +493,12 @@ class _SocialProgramScreenState extends State<SocialProgramScreen> with SingleTi
     );
   }
 
-  void _downloadSocialExport(String type) async {
-    HapticFeedback.lightImpact();
-    final baseUrl = ApiConstants.baseUrl.replaceAll('/api', '');
-    final urlString = '$baseUrl/social/export/$type';
-    final uri = Uri.parse(urlString);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Mengunduh Laporan Penyaluran Bansos format ${type.toUpperCase()}...'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-
-    try {
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        await launchUrl(uri);
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal membuka unduhan: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Program Bantuan Sosial'),
         actions: [
-          PopupMenuButton<String>(
-            icon: const Icon(Icons.download_rounded),
-            tooltip: 'Unduh Laporan Penyaluran',
-            onSelected: (val) => _downloadSocialExport(val),
-            itemBuilder: (ctx) => [
-              const PopupMenuItem(
-                value: 'pdf',
-                child: Row(
-                  children: [
-                    Icon(Icons.picture_as_pdf_rounded, color: Colors.red, size: 20),
-                    SizedBox(width: 8),
-                    Text('Laporan PDF (Dokumentasi Foto)'),
-                  ],
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'excel',
-                child: Row(
-                  children: [
-                    Icon(Icons.table_chart_rounded, color: Colors.green, size: 20),
-                    SizedBox(width: 8),
-                    Text('Rekap Biodata (.CSV / Excel)'),
-                  ],
-                ),
-              ),
-            ],
-          ),
           AnimatedRefreshButton(
             onRefresh: () async {
               await _fetchSocialPrograms();

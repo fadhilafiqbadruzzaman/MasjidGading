@@ -8,6 +8,9 @@ if ($user && $token && user_needs_profile_completion($user)) {
     exit;
 }
 $page = $_GET['page'] ?? 'home';
+if ($page === 'transparency') {
+    $page = 'finance';
+}
 $role = $user['role'] ?? 'jamaah';
 $canAccessPanel = in_array($role, ['super_admin', 'marbot'], true);
 
@@ -22,19 +25,19 @@ if ($page === 'payment_finish') {
     if ($orderId !== '' && $token) {
         if ($kind === 'zakat') {
             api_request('POST', "/zakat/{$orderId}/sync-status", null, $token);
-            $_SESSION['flash_invoice_url'] = PUBLIC_API_URL . '/zakat/' . urlencode($orderId) . '/invoice';
+            $_SESSION['flash_invoice_url'] = '/invoice.php?type=zakat&order_id=' . urlencode($orderId);
             $_SESSION['flash_success'] = 'Pembayaran zakat selesai diproses. Status telah disinkronkan.';
             header('Location: /index.php?page=zakat&tab=mine');
             exit;
         } elseif ($kind === 'qurban') {
             api_request('POST', "/qurban/{$orderId}/sync-status", null, $token);
-            $_SESSION['flash_invoice_url'] = PUBLIC_API_URL . '/qurban/' . urlencode($orderId) . '/invoice';
+            $_SESSION['flash_invoice_url'] = '/invoice.php?type=qurban&order_id=' . urlencode($orderId);
             $_SESSION['flash_success'] = 'Pembayaran qurban selesai diproses. Status telah disinkronkan.';
             header('Location: /index.php?page=qurban&tab=mine');
             exit;
         } else {
             api_request('POST', "/donations/{$orderId}/sync-status", null, $token);
-            $_SESSION['flash_invoice_url'] = PUBLIC_API_URL . '/donations/' . urlencode($orderId) . '/invoice';
+            $_SESSION['flash_invoice_url'] = '/invoice.php?type=donation&order_id=' . urlencode($orderId);
             $_SESSION['flash_success'] = 'Pembayaran donasi selesai diproses. Status telah disinkronkan.';
             header('Location: /index.php?page=profile');
             exit;
@@ -47,6 +50,55 @@ if ($page === 'payment_finish') {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
+
+    if ($action === 'cancel_payment') {
+        if (!$token) {
+            header('Location: /login.php');
+            exit;
+        }
+        $orderId = trim($_POST['order_id'] ?? '');
+        $kind = trim($_POST['kind'] ?? 'donation');
+        $redirect = trim($_POST['redirect'] ?? '/index.php?page=profile');
+        if ($orderId !== '') {
+            if ($kind === 'zakat') {
+                $res = api_request('POST', "/zakat/{$orderId}/cancel", null, $token);
+            } elseif ($kind === 'qurban') {
+                $res = api_request('POST', "/qurban/{$orderId}/cancel", null, $token);
+            } else {
+                $res = api_request('POST', "/donations/{$orderId}/cancel", null, $token);
+            }
+            if (!empty($res['success'])) {
+                $_SESSION['flash_success'] = 'Transaksi berhasil dibatalkan.';
+            } else {
+                $_SESSION['flash_error'] = $res['message'] ?? ($res['detail'] ?? 'Gagal membatalkan transaksi.');
+            }
+        }
+        header("Location: {$redirect}");
+        exit;
+    }
+
+    if ($action === 'sync_payment') {
+        if (!$token) {
+            header('Location: /login.php');
+            exit;
+        }
+        $orderId = trim($_POST['order_id'] ?? '');
+        $kind = trim($_POST['kind'] ?? 'donation');
+        $redirect = trim($_POST['redirect'] ?? '/index.php?page=profile');
+        if ($orderId !== '') {
+            if ($kind === 'zakat') {
+                $res = api_request('POST', "/zakat/{$orderId}/sync-status", null, $token);
+            } elseif ($kind === 'qurban') {
+                $res = api_request('POST', "/qurban/{$orderId}/sync-status", null, $token);
+            } else {
+                $res = api_request('POST', "/donations/{$orderId}/sync-status", null, $token);
+            }
+            $newSt = $res['data']['payment_status'] ?? 'pending';
+            $_SESSION['flash_success'] = "Status transaksi {$orderId}: " . strtoupper($newSt);
+        }
+        header("Location: {$redirect}");
+        exit;
+    }
 
     if ($action === 'update_profile') {
         if (!$token) {
@@ -120,7 +172,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             if (!empty($d['sandbox_direct']) || (is_string($invUrl) && strpos($invUrl, '/api/') === 0)) {
                 $_SESSION['flash_success'] = $res['message'] ?? 'Donasi berhasil dicatat.';
-                if ($invUrl) {
+                if (!empty($d['order_id'])) {
+                    $_SESSION['flash_invoice_url'] = '/invoice.php?type=donation&order_id=' . urlencode($d['order_id']);
+                } elseif ($invUrl) {
                     $_SESSION['flash_invoice_url'] = PUBLIC_STORAGE_URL . $invUrl;
                 }
                 header('Location: /index.php?page=donations');
@@ -189,7 +243,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 header('Location: ' . $d['redirect_url']);
                 exit;
             }
-            if (!empty($d['invoice_url'])) {
+            if (!empty($d['order_id'])) {
+                $_SESSION['flash_invoice_url'] = '/invoice.php?type=zakat&order_id=' . urlencode($d['order_id']);
+            } elseif (!empty($d['invoice_url'])) {
                 $_SESSION['flash_invoice_url'] = PUBLIC_STORAGE_URL . $d['invoice_url'];
             }
             $_SESSION['flash_success'] = $res['message'] ?? 'Transaksi zakat berhasil dibuat.';
@@ -220,7 +276,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 header('Location: ' . $d['redirect_url']);
                 exit;
             }
-            if (!empty($d['invoice_url'])) {
+            if (!empty($d['order_id'])) {
+                $_SESSION['flash_invoice_url'] = '/invoice.php?type=qurban&order_id=' . urlencode($d['order_id']);
+            } elseif (!empty($d['invoice_url'])) {
                 $_SESSION['flash_invoice_url'] = PUBLIC_STORAGE_URL . $d['invoice_url'];
             }
             $_SESSION['flash_success'] = $res['message'] ?? 'Pendaftaran qurban berhasil dibuat.';
@@ -258,6 +316,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Location: /login.php');
             exit;
         }
+        $photoErr = php_upload_error_message($_FILES['before_photo'] ?? null, 'Foto kondisi awal (Before)');
+        if ($photoErr !== null) {
+            $_SESSION['flash_error'] = $photoErr;
+            header('Location: /index.php?page=reports');
+            exit;
+        }
         $res = api_request('POST', '/marbot/facility-reports', [
             'title' => trim($_POST['title'] ?? ''),
             'location' => trim($_POST['location'] ?? ''),
@@ -267,7 +331,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!empty($res['success'])) {
             $repId = (int) ($res['data']['id'] ?? 0);
             if ($repId > 0 && !empty($_FILES['before_photo']['tmp_name'])) {
-                api_upload_multipart("/facility-reports/{$repId}/photo", ['kind' => 'before'], ['file' => $_FILES['before_photo']], $token);
+                $upRes = api_upload_multipart("/facility-reports/{$repId}/photo", ['kind' => 'before'], ['file' => $_FILES['before_photo']], $token);
+                if (empty($upRes['success'])) {
+                    $_SESSION['flash_error'] = 'Laporan terkirim, namun foto Before gagal diunggah: ' . ($upRes['message'] ?? 'Format/ukuran tidak didukung.');
+                    header('Location: /index.php?page=reports');
+                    exit;
+                }
             }
             $_SESSION['flash_success'] = $res['message'] ?? 'Laporan kerusakan fasilitas berhasil dikirim.';
         } else {
@@ -278,9 +347,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$announcementsRes = api_request('GET', '/announcements?per_page=10');
-$eventsRes = api_request('GET', '/events?per_page=10');
-$campaignsRes = api_request('GET', '/donation-campaigns?per_page=10');
+$announcementsRes = api_request('GET', '/announcements?per_page=30');
+$eventsRes = api_request('GET', '/events?per_page=30');
+$campaignsRes = api_request('GET', '/donation-campaigns?per_page=30');
 $finTypeRaw = $_GET['type'] ?? 'all';
 $finType = in_array($finTypeRaw, ['all', 'income', 'expense'], true) ? $finTypeRaw : 'all';
 $finDateFrom = trim($_GET['date_from'] ?? '');
@@ -409,12 +478,42 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
   <link rel="icon" type="image/png" href="/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lenis@1.1.18/dist/lenis.min.js" defer></script>
   <style>
-    @keyframes fadeSlideUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-    .fade-up { animation: fadeSlideUp 0.45s ease-out both; }
+    @view-transition { navigation: auto; }
+    html.lenis, html.lenis body { height: auto; }
+    .lenis.lenis-smooth { scroll-behavior: auto !important; }
+    .lenis.lenis-stopped { overflow: hidden; }
+    .font-prayer-serif { font-family: 'Playfair Display', Georgia, Cambria, serif; }
+    @keyframes fadeSlideUp { from { opacity: 0; transform: translateY(12px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes digitRollIn { from { opacity: 0; transform: translateY(65%); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes modalSpringIn { 0% { opacity: 0; transform: translateY(18px) scale(0.95); } 70% { opacity: 1; transform: translateY(-2px) scale(1.01); } 100% { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes modalExitOut { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(14px) scale(0.96); } }
+    .fade-up { animation: fadeSlideUp 0.48s cubic-bezier(0.22, 1, 0.36, 1) both; }
+    .digit-roll { display: inline-block; animation: digitRollIn 0.28s cubic-bezier(0.22, 1.25, 0.36, 1) both; }
+    .prayer-modal-enter { animation: modalSpringIn 0.36s cubic-bezier(0.22, 1.2, 0.36, 1) both; }
+    .prayer-modal-exit { animation: modalExitOut 0.2s ease-in both; }
+    /* Efek taktil tekan tombol & refresh */
+    button:not(:disabled), [role="button"], a.rounded-xl, a.rounded-lg {
+      transition: transform 130ms cubic-bezier(0.22, 1.35, 0.36, 1), filter 120ms ease, box-shadow 130ms ease;
+    }
+    button:not(:disabled):active, [role="button"]:active, a.rounded-xl:active, a.rounded-lg:active {
+      transform: scale(0.945) translateY(1px) !important;
+      filter: brightness(0.93);
+    }
+    @keyframes spinRefresh { to { transform: rotate(360deg); } }
+    .spin-refresh { animation: spinRefresh 0.65s linear infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
   <script>
     tailwind.config = {
@@ -463,6 +562,13 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
       </nav>
 
       <div class="flex items-center gap-2">
+        <button type="button" id="webTactileRefreshBtn"
+                onclick="(function(btn){const ic=btn.querySelector('svg');const lb=btn.querySelector('span');if(ic)ic.classList.add('spin-refresh');if(lb)lb.textContent='Sinkron...';btn.classList.add('bg-emerald-50','border-emerald-300','text-emerald-800');setTimeout(()=>window.location.reload(),280);})(this)"
+                title="Segarkan Data"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 hover:border-emerald-200 hover:bg-emerald-50/60 px-2.5 py-2 text-xs font-semibold text-slate-700">
+          <svg class="w-3.5 h-3.5 text-emerald-700" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span class="hidden md:inline">Segarkan</span>
+        </button>
         <a href="/MasjidBGC.apk" download
            class="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-2 text-xs font-bold text-emerald-700 transition">
           <?= $downloadArrowSvg ?>
@@ -638,47 +744,137 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
             </div>
 
             <div>
-              <div class="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2.5">Jadwal Shalat</div>
-              <div class="grid grid-cols-5 gap-1.5 text-center">
-                <?php
-                  $prayers = ['Subuh' => '04:24', 'Dzuhur' => '11:48', 'Ashar' => '14:58', 'Maghrib' => '17:54', 'Isya' => '19:04'];
-                  foreach ($prayers as $pName => $pTime):
-                ?>
-                  <div class="rounded-xl bg-slate-50 border border-slate-100 py-2 px-1">
-                    <div class="text-[10px] font-semibold text-slate-500"><?= $pName ?></div>
-                    <div class="text-xs font-extrabold text-slate-900 mt-0.5"><?= $pTime ?></div>
+              <!-- Kartu Salat Berikutnya + Countdown Rolling Numbers + Masjid Line-Art -->
+              <div id="nextPrayerCard"
+                   onclick="window.openPrayerScheduleModal && window.openPrayerScheduleModal()"
+                   role="button"
+                   tabindex="0"
+                   onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();window.openPrayerScheduleModal&&window.openPrayerScheduleModal();}"
+                   class="relative overflow-hidden rounded-[22px] bg-gradient-to-br from-[#155D34] to-[#114B29] p-4 sm:p-5 text-white shadow-md ring-1 ring-white/15 cursor-pointer select-none transition-transform duration-200 active:scale-[0.985]">
+                <!-- Ilustrasi SVG Line-Art Masjid di sisi kanan -->
+                <svg aria-hidden="true" viewBox="0 0 220 155" fill="none" class="pointer-events-none absolute -right-2 bottom-0 h-[148px] w-[210px] text-white">
+                  <!-- Halo geometris -->
+                  <circle cx="128" cy="68" r="60" stroke="currentColor" stroke-opacity="0.11" stroke-width="0.9"/>
+                  <circle cx="128" cy="68" r="50" stroke="currentColor" stroke-opacity="0.11" stroke-width="0.9"/>
+                  <g stroke="currentColor" stroke-opacity="0.10" stroke-width="0.8">
+                    <line x1="128" y1="8" x2="128" y2="128"/>
+                    <line x1="68" y1="68" x2="188" y2="68"/>
+                    <line x1="86" y1="26" x2="170" y2="110"/>
+                    <line x1="170" y1="26" x2="86" y2="110"/>
+                  </g>
+                  <!-- Bintang kecil -->
+                  <path d="M77 41h7M80.5 37.5v7M173 34h6M176 31v6" stroke="currentColor" stroke-opacity="0.18" stroke-width="1"/>
+                  <!-- Kubah utama + rusuk + bulan sabit -->
+                  <path d="M128 24v-8" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.2"/>
+                  <path d="M130.5 11.5a3.5 3.5 0 1 0 0 5.5 2.8 2.8 0 1 1 0-5.5z" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.1"/>
+                  <path d="M93 74C89 56 115 32 128 24c13 8 39 32 35 50H93z" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.25"/>
+                  <path d="M104 74c-2-15 15-35 24-46 9 11 26 31 24 46" stroke="currentColor" stroke-opacity="0.14" stroke-width="0.95"/>
+                  <path d="M116 74c-1-13 6-30 12-46 6 16 13 33 12 46" stroke="currentColor" stroke-opacity="0.14" stroke-width="0.95"/>
+                  <rect x="96" y="74" width="64" height="7" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <!-- Badan utama & mihrab -->
+                  <rect x="74" y="81" width="108" height="58" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.2"/>
+                  <rect x="104" y="78" width="48" height="61" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.2"/>
+                  <path d="M115 139v-32c0-9 13-16 13-16s13 7 13 16v32" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.2"/>
+                  <line x1="128" y1="92" x2="128" y2="139" stroke="currentColor" stroke-opacity="0.14" stroke-width="0.9"/>
+                  <!-- Jendela lengkung kiri & kanan -->
+                  <path d="M82 114v-12a4 4 0 0 1 8 0v12h-8zm12 0v-12a4 4 0 0 1 8 0v12h-8zm60 0v-12a4 4 0 0 1 8 0v12h-8zm12 0v-12a4 4 0 0 1 8 0v12h-8z" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.05"/>
+                  <!-- Menara kembar -->
+                  <rect x="58" y="52" width="12" height="87" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <rect x="55.5" y="64" width="17" height="4" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.05"/>
+                  <path d="M58 52c0-9 6-15 6-15s6 6 6 15M64 37v-7" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <rect x="186" y="52" width="12" height="87" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <rect x="183.5" y="64" width="17" height="4" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.05"/>
+                  <path d="M186 52c0-9 6-15 6-15s6 6 6 15M192 37v-7" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <!-- Garis pelataran -->
+                  <line x1="12" y1="139" x2="214" y2="139" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.15"/>
+                  <line x1="28" y1="143" x2="204" y2="143" stroke="currentColor" stroke-opacity="0.13" stroke-width="0.9"/>
+                </svg>
+
+                <div class="relative z-10 space-y-2.5">
+                  <div class="flex items-center gap-1.5 text-xs font-medium text-white/90">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"/></svg>
+                    <span>Salat berikutnya</span>
                   </div>
-                <?php endforeach; ?>
+
+                  <div class="flex items-baseline gap-2.5">
+                    <span id="npName" class="font-prayer-serif text-3xl font-bold tracking-tight text-white leading-none">Subuh</span>
+                    <span id="npTime" class="text-sm font-semibold text-white/95">04:24 WIB</span>
+                  </div>
+
+                  <div class="w-3/5 h-px bg-white/20"></div>
+
+                  <div class="flex items-center justify-between gap-2 pt-0.5">
+                    <div class="flex items-center gap-1.5">
+                      <span id="npHH" class="inline-flex items-center justify-center w-10 h-9 rounded-[9px] bg-white/10 border border-white/30 text-sm font-bold tracking-wider overflow-hidden">00</span>
+                      <span class="font-bold text-sm text-white/90">:</span>
+                      <span id="npMM" class="inline-flex items-center justify-center w-10 h-9 rounded-[9px] bg-white/10 border border-white/30 text-sm font-bold tracking-wider overflow-hidden">00</span>
+                      <span class="font-bold text-sm text-white/90">:</span>
+                      <span id="npSS" class="inline-flex items-center justify-center w-10 h-9 rounded-[9px] bg-white/10 border border-white/30 text-sm font-bold tracking-wider overflow-hidden">00</span>
+                    </div>
+
+                    <span class="inline-flex items-center gap-1 text-xs sm:text-[13px] font-semibold text-white">
+                      <span class="border-b border-white pb-0.5">Jadwal salat</span>
+                      <span aria-hidden="true">→</span>
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div class="bg-white rounded-2xl border border-slate-200 p-5 fade-up">
+              <div class="mt-3 bg-white rounded-2xl border border-slate-200 p-5 fade-up">
                 <div class="flex items-center justify-between mb-3">
                   <h3 class="font-bold text-slate-900 text-sm">Grafik Kas Masjid (Real-Time)</h3>
                   <a href="/index.php?page=finance" class="text-xs font-bold text-emerald-700 hover:underline">Detail Keuangan →</a>
                 </div>
-                <div class="h-48"><canvas id="homeFinanceChart"></canvas></div>
+                <div class="h-48 relative"><canvas id="homeFinanceChart"></canvas></div>
               </div>
               <script>
                 document.addEventListener('DOMContentLoaded', () => {
                   const ctx = document.getElementById('homeFinanceChart');
-                  if (ctx && window.Chart) {
-                    new Chart(ctx, {
-                      type: 'bar',
-                      data: {
-                        labels: ['Pemasukan', 'Pengeluaran', 'Saldo Akhir'],
-                        datasets: [{
-                          label: 'Rupiah (Rp)',
-                          data: [
-                            <?= (float) ($finance['total_income'] ?? 0) ?>,
-                            <?= (float) ($finance['total_expense'] ?? 0) ?>,
-                            <?= (float) ($finance['ending_balance'] ?? 0) ?>
-                          ],
-                          backgroundColor: ['#059669', '#dc2626', '#eab308'],
-                          borderRadius: 8
-                        }]
+                  if (!ctx || !window.Chart) return;
+                  const existing = Chart.getChart(ctx);
+                  if (existing) existing.destroy();
+                  const values = [
+                    <?= (float) ($finance['total_income'] ?? 0) ?>,
+                    <?= (float) ($finance['total_expense'] ?? 0) ?>,
+                    <?= (float) ($finance['ending_balance'] ?? 0) ?>
+                  ];
+                  new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                      labels: ['Pemasukan', 'Pengeluaran', 'Saldo Akhir'],
+                      datasets: [{
+                        label: 'Rupiah (Rp)',
+                        data: values,
+                        backgroundColor: ['#059669', '#dc2626', '#eab308'],
+                        borderRadius: 8,
+                        minBarLength: 6
+                      }]
+                    },
+                    options: {
+                      responsive: true,
+                      maintainAspectRatio: false,
+                      plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                          callbacks: {
+                            label: (item) => 'Rp ' + Number(item.raw || 0).toLocaleString('id-ID')
+                          }
+                        }
                       },
-                      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
-                    });
-                  }
+                      scales: {
+                        y: {
+                          beginAtZero: true,
+                          suggestedMax: 100000,
+                          ticks: {
+                            font: { size: 10 },
+                            callback: (val) => 'Rp ' + Number(val).toLocaleString('id-ID')
+                          }
+                        },
+                        x: {
+                          ticks: { font: { size: 11, weight: '600' } }
+                        }
+                      }
+                    }
+                  });
                 });
               </script>
             </div>
@@ -805,37 +1001,6 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
               <?php if (empty($campaigns)): ?>
                 <div class="p-6 text-center text-sm text-slate-400">Belum ada kampanye donasi.</div>
               <?php endif; ?>
-              <div class="bg-white rounded-2xl border border-slate-200 p-5 fade-up">
-                <div class="flex items-center justify-between mb-3">
-                  <h3 class="font-bold text-slate-900 text-sm">Grafik Kas Masjid (Real-Time)</h3>
-                  <a href="/index.php?page=finance" class="text-xs font-bold text-emerald-700 hover:underline">Detail Keuangan →</a>
-                </div>
-                <div class="h-48"><canvas id="homeFinanceChart"></canvas></div>
-              </div>
-              <script>
-                document.addEventListener('DOMContentLoaded', () => {
-                  const ctx = document.getElementById('homeFinanceChart');
-                  if (ctx && window.Chart) {
-                    new Chart(ctx, {
-                      type: 'bar',
-                      data: {
-                        labels: ['Pemasukan', 'Pengeluaran', 'Saldo Akhir'],
-                        datasets: [{
-                          label: 'Rupiah (Rp)',
-                          data: [
-                            <?= (float) ($finance['total_income'] ?? 0) ?>,
-                            <?= (float) ($finance['total_expense'] ?? 0) ?>,
-                            <?= (float) ($finance['ending_balance'] ?? 0) ?>
-                          ],
-                          backgroundColor: ['#059669', '#dc2626', '#eab308'],
-                          borderRadius: 8
-                        }]
-                      },
-                      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
-                    });
-                  }
-                });
-              </script>
             </div>
           </div>
         </div>
@@ -894,6 +1059,22 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                 <div class="text-xs text-slate-600 pt-1">
                   <?= e_html($ev['location'] ?? 'Masjid BGC') ?> • <?= e_html($ev['event_date'] ?? '-') ?>
                 </div>
+                <?php if (!empty($ev['before_image_path']) || !empty($ev['after_image_path'])): ?>
+                  <div class="grid grid-cols-2 gap-2 pt-2">
+                    <?php if (!empty($ev['before_image_path'])): ?>
+                      <a href="<?= e_html(storage_url($ev['before_image_path'])) ?>" target="_blank" class="block">
+                        <div class="text-[10px] font-bold text-slate-500 uppercase mb-1">Foto Before</div>
+                        <img src="<?= e_html(storage_url($ev['before_image_path'])) ?>" alt="Before" class="w-full h-24 object-cover rounded-lg border border-slate-200" />
+                      </a>
+                    <?php endif; ?>
+                    <?php if (!empty($ev['after_image_path'])): ?>
+                      <a href="<?= e_html(storage_url($ev['after_image_path'])) ?>" target="_blank" class="block">
+                        <div class="text-[10px] font-bold text-emerald-700 uppercase mb-1">Foto After</div>
+                        <img src="<?= e_html(storage_url($ev['after_image_path'])) ?>" alt="After" class="w-full h-24 object-cover rounded-lg border border-emerald-200" />
+                      </a>
+                    <?php endif; ?>
+                  </div>
+                <?php endif; ?>
               </div>
               <?php if ($isRegistered): ?>
                 <button type="button" disabled
@@ -945,6 +1126,12 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                   <span>Terkumpul: <strong class="text-emerald-700"><?= format_rupiah($collected) ?></strong></span>
                   <span>Target: <?= format_rupiah($target) ?> (<?= $pct ?>%)</span>
                 </div>
+                <?php if ((float) ($camp['disbursed_amount'] ?? 0) > 0): ?>
+                  <div class="flex justify-between text-[11px] text-slate-500">
+                    <span>Tersalurkan: <strong class="text-emerald-700"><?= format_rupiah($camp['disbursed_amount'] ?? 0) ?></strong></span>
+                    <span>Sisa Dana: <strong class="text-amber-700"><?= format_rupiah($camp['remaining_amount'] ?? max(0, $collected - (float) ($camp['disbursed_amount'] ?? 0))) ?></strong></span>
+                  </div>
+                <?php endif; ?>
               </div>
               <form method="POST" class="pt-3 border-t border-slate-100 space-y-2.5">
                 <input type="hidden" name="action" value="donate_midtrans" />
@@ -1026,11 +1213,7 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
           </form>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div class="bg-white rounded-2xl border border-slate-200 p-5">
-            <div class="text-xs text-slate-500 font-medium">Saldo Awal Periode</div>
-            <div class="text-xl font-extrabold text-slate-700 mt-1"><?= format_rupiah($finance['opening_balance'] ?? 0) ?></div>
-          </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div class="bg-white rounded-2xl border border-slate-200 p-5">
             <div class="text-xs text-slate-500 font-medium">Total Pemasukan</div>
             <div class="text-xl font-extrabold text-emerald-700 mt-1"><?= format_rupiah($finance['total_income'] ?? 0) ?></div>
@@ -1042,6 +1225,7 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
           <div class="bg-white rounded-2xl border border-emerald-200 bg-emerald-50/40 p-5">
             <div class="text-xs text-emerald-800 font-semibold">Saldo Akhir Kas</div>
             <div class="text-xl font-extrabold text-slate-900 mt-1"><?= format_rupiah($finance['ending_balance'] ?? 0) ?></div>
+            <div class="text-[11px] text-emerald-700/80 mt-0.5">Pemasukan − Pengeluaran</div>
           </div>
         </div>
 
@@ -1079,17 +1263,17 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
             <div class="rounded-xl border border-slate-200 p-4">
               <div class="text-xs font-semibold text-slate-500">Kampanye Donasi</div>
               <div class="text-lg font-extrabold text-emerald-700 mt-1"><?= format_rupiah($rfDon['total_collected'] ?? 0) ?></div>
-              <div class="text-[11px] text-slate-500 mt-1"><?= (int) ($rfDon['campaign_count'] ?? 0) ?> kampanye aktif</div>
+              <div class="text-[11px] text-slate-500 mt-1">Tersalurkan: <?= format_rupiah($rfDon['total_distributed'] ?? 0) ?> • Sisa: <?= format_rupiah($rfDon['remaining_amount'] ?? ($rfDon['total_collected'] ?? 0)) ?></div>
             </div>
             <div class="rounded-xl border border-slate-200 p-4">
               <div class="text-xs font-semibold text-slate-500">Dana Zakat (Uang &amp; Beras)</div>
               <div class="text-lg font-extrabold text-emerald-700 mt-1"><?= format_rupiah($rfZakat['total_collected'] ?? 0) ?></div>
-              <div class="text-[11px] text-slate-500 mt-1">Tersalurkan: <?= format_rupiah($rfZakat['total_distributed'] ?? 0) ?> • Beras: <?= number_format((float) ($rfZakat['rice_collected_kg'] ?? 0), 1) ?> kg</div>
+              <div class="text-[11px] text-slate-500 mt-1">Tersalurkan: <?= format_rupiah($rfZakat['total_distributed'] ?? 0) ?> • Beras sisa: <?= number_format((float) ($rfZakat['rice_remaining_kg'] ?? 0), 1) ?> kg / <?= number_format((float) ($rfZakat['rice_collected_kg'] ?? 0), 1) ?> kg</div>
             </div>
             <div class="rounded-xl border border-slate-200 p-4">
-              <div class="text-xs font-semibold text-slate-500">Dana Qurban</div>
+              <div class="text-xs font-semibold text-slate-500">Dana &amp; Daging Qurban</div>
               <div class="text-lg font-extrabold text-emerald-700 mt-1"><?= format_rupiah($rfQurban['total_collected'] ?? 0) ?></div>
-              <div class="text-[11px] text-slate-500 mt-1"><?= (int) ($rfQurban['participants_count'] ?? 0) ?> peserta lunas (<?= (int) ($rfQurban['total_shares'] ?? 0) ?> bagian)</div>
+              <div class="text-[11px] text-slate-500 mt-1">Daging: <?= number_format((float) ($rfQurban['total_meat_kg'] ?? 0), 1) ?> kg • Tersalurkan: <?= number_format((float) ($rfQurban['total_distributed_kg'] ?? 0), 1) ?> kg • Sisa: <strong class="text-amber-700"><?= number_format((float) ($rfQurban['remaining_meat_kg'] ?? 0), 1) ?> kg</strong></div>
             </div>
           </div>
         </div>
@@ -1229,11 +1413,19 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                 <?php foreach ($myQurban as $mq): ?>
                   <div class="py-3 flex flex-wrap justify-between items-center gap-2 text-sm">
                     <div>
-                      <div class="font-bold text-slate-900"><?= e_html($mq['participant_name'] ?? 'Peserta Qurban') ?> • <?= e_html($mq['package_name'] ?? '') ?></div>
+                      <div class="font-bold text-slate-900"><?= e_html($mq['participant_name'] ?? 'Peserta Qurban') ?> • Paket: <?= e_html($mq['package_name'] ?? '-') ?></div>
                       <div class="text-xs text-slate-500">
                         <?= e_html($mq['order_id'] ?? '') ?> • <?= format_rupiah($mq['total_amount'] ?? 0) ?>
+                      </div>
+                      <div class="text-xs mt-1">
                         <?php if (!empty($mq['animal_tag_number'])): ?>
-                          • Hewan: <span class="font-semibold text-emerald-700"><?= e_html($mq['animal_tag_number']) ?></span>
+                          <span class="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                            Hewan: <?= e_html($mq['animal_tag_number']) ?><?= !empty($mq['animal_type']) ? ' (' . e_html(strtolower($mq['animal_type'])) . ' • ditetapkan panitia)' : ' (ditetapkan panitia)' ?>
+                          </span>
+                        <?php else: ?>
+                          <span class="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 font-medium text-amber-700">
+                            Hewan: Menunggu penetapan panitia
+                          </span>
                         <?php endif; ?>
                       </div>
                     </div>
@@ -1245,8 +1437,28 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                           Lanjutkan Pembayaran
                         </a>
                       <?php endif; ?>
+                      <?php if (($mq['payment_status'] ?? '') === 'pending' && !empty($mq['order_id'])): ?>
+                        <form method="POST" class="inline">
+                          <input type="hidden" name="action" value="sync_payment">
+                          <input type="hidden" name="kind" value="qurban">
+                          <input type="hidden" name="order_id" value="<?= e_html($mq['order_id']) ?>">
+                          <input type="hidden" name="redirect" value="/index.php?page=qurban&amp;tab=mine">
+                          <button type="submit" class="rounded-lg border border-emerald-600 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
+                            Cek Status
+                          </button>
+                        </form>
+                        <form method="POST" class="inline" onsubmit="return confirm('Batalkan pendaftaran qurban ini?');">
+                          <input type="hidden" name="action" value="cancel_payment">
+                          <input type="hidden" name="kind" value="qurban">
+                          <input type="hidden" name="order_id" value="<?= e_html($mq['order_id']) ?>">
+                          <input type="hidden" name="redirect" value="/index.php?page=qurban&amp;tab=mine">
+                          <button type="submit" class="rounded-lg border border-red-300 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50">
+                            Batalkan
+                          </button>
+                        </form>
+                      <?php endif; ?>
                       <?php if (!empty($mq['order_id'])): ?>
-                        <a href="<?= e_html(PUBLIC_API_URL) ?>/qurban/<?= urlencode($mq['order_id']) ?>/invoice" target="_blank"
+                        <a href="/invoice.php?type=qurban&amp;order_id=<?= urlencode($mq['order_id']) ?>" target="_blank"
                            class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                           Invoice PDF
                         </a>
@@ -1364,8 +1576,9 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                         <p class="text-xs text-slate-600"><?= e_html($zd['notes']) ?></p>
                       <?php endif; ?>
                       <?php if (!empty($zd['documentation_url'])): ?>
-                        <a href="<?= e_html(PUBLIC_STORAGE_URL . $zd['documentation_url']) ?>" target="_blank" class="block">
-                          <img src="<?= e_html(PUBLIC_STORAGE_URL . $zd['documentation_url']) ?>" alt="Bukti Penyaluran" class="w-full h-36 object-cover rounded-lg border border-slate-200" />
+                        <?php $zDocUrl = storage_url($zd['documentation_url']); ?>
+                        <a href="<?= e_html($zDocUrl) ?>" target="_blank" class="block pt-1">
+                          <img src="<?= e_html($zDocUrl) ?>" alt="Bukti Penyaluran Zakat" class="w-full h-44 object-cover rounded-lg border border-slate-200 hover:opacity-95 transition" />
                         </a>
                       <?php endif; ?>
                     </div>
@@ -1401,8 +1614,28 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                           Lanjutkan Pembayaran
                         </a>
                       <?php endif; ?>
+                      <?php if (($mz['payment_status'] ?? '') === 'pending' && !empty($mz['order_id'])): ?>
+                        <form method="POST" class="inline">
+                          <input type="hidden" name="action" value="sync_payment">
+                          <input type="hidden" name="kind" value="zakat">
+                          <input type="hidden" name="order_id" value="<?= e_html($mz['order_id']) ?>">
+                          <input type="hidden" name="redirect" value="/index.php?page=zakat&amp;tab=mine">
+                          <button type="submit" class="rounded-lg border border-emerald-600 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">
+                            Cek Status
+                          </button>
+                        </form>
+                        <form method="POST" class="inline" onsubmit="return confirm('Batalkan transaksi zakat ini?');">
+                          <input type="hidden" name="action" value="cancel_payment">
+                          <input type="hidden" name="kind" value="zakat">
+                          <input type="hidden" name="order_id" value="<?= e_html($mz['order_id']) ?>">
+                          <input type="hidden" name="redirect" value="/index.php?page=zakat&amp;tab=mine">
+                          <button type="submit" class="rounded-lg border border-red-300 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50">
+                            Batalkan
+                          </button>
+                        </form>
+                      <?php endif; ?>
                       <?php if (!empty($mz['order_id'])): ?>
-                        <a href="<?= e_html(PUBLIC_API_URL) ?>/zakat/<?= urlencode($mz['order_id']) ?>/invoice" target="_blank"
+                        <a href="/invoice.php?type=zakat&amp;order_id=<?= urlencode($mz['order_id']) ?>" target="_blank"
                            class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                           Invoice PDF
                         </a>
@@ -1506,6 +1739,37 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                   <?= $user ? 'Bayar Zakat Maal & Buat Invoice' : 'Masuk untuk Membayar' ?>
                 </button>
               </form>
+            </div>
+          </div>
+        <?php endif; ?>
+
+        <?php if ($ztab !== 'asnaf' && !empty($zakatDists)): ?>
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="font-bold text-slate-900 text-base">Bukti Penyaluran Zakat ke Mustahik</h3>
+              <a href="/index.php?page=zakat&tab=asnaf" class="text-xs font-bold text-emerald-700 hover:underline">Lihat 8 Asnaf &amp; Detail →</a>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <?php foreach (array_slice($zakatDists, 0, 6) as $zd): ?>
+                <div class="rounded-xl border border-slate-200 p-4 space-y-2">
+                  <div class="flex justify-between items-start gap-2">
+                    <div>
+                      <div class="font-bold text-sm text-slate-900"><?= e_html($zd['recipient_name'] ?? ($zd['mustahik_name'] ?? '-')) ?></div>
+                      <div class="text-xs text-slate-500">Asnaf: <span class="font-semibold uppercase"><?= e_html($zd['asnaf_category'] ?? '-') ?></span> • <?= e_html($zd['distributed_at'] ?? '-') ?></div>
+                    </div>
+                    <span class="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700"><?= format_rupiah($zd['amount'] ?? 0) ?></span>
+                  </div>
+                  <?php if (!empty($zd['notes'])): ?>
+                    <p class="text-xs text-slate-600"><?= e_html($zd['notes']) ?></p>
+                  <?php endif; ?>
+                  <?php if (!empty($zd['documentation_url'])): ?>
+                    <?php $zDocUrlCard = storage_url($zd['documentation_url']); ?>
+                    <a href="<?= e_html($zDocUrlCard) ?>" target="_blank" class="block pt-1">
+                      <img src="<?= e_html($zDocUrlCard) ?>" alt="Bukti Penyaluran Zakat" class="w-full h-40 object-cover rounded-lg border border-slate-200 hover:opacity-95 transition" />
+                    </a>
+                  <?php endif; ?>
+                </div>
+              <?php endforeach; ?>
             </div>
           </div>
         <?php endif; ?>
@@ -1662,21 +1926,31 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                     <p class="text-xs text-slate-600"><?= e_html($rep['description'] ?? '') ?></p>
                     <?php if (!empty($rep['notes'])): ?>
                       <div class="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
-                        <strong>Pesan Super Admin:</strong> <?= e_html($rep['notes']) ?>
+                        <strong>Pesan Pengurus / Super Admin:</strong> <?= e_html($rep['notes']) ?>
+                      </div>
+                    <?php else: ?>
+                      <div class="rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-[11px] text-slate-500">
+                        Belum ada pesan balasan dari pengurus masjid.
                       </div>
                     <?php endif; ?>
                     <?php if (!empty($rep['image_path']) || !empty($rep['after_image_path'])): ?>
                       <div class="grid grid-cols-2 gap-2 pt-1">
                         <?php if (!empty($rep['image_path'])): ?>
+                          <?php $beforeUrl = storage_url($rep['image_path']); ?>
                           <div>
-                            <div class="text-[10px] font-bold text-slate-500 uppercase mb-1">Before</div>
-                            <img src="<?= e_html(PUBLIC_STORAGE_URL . $rep['image_path']) ?>" alt="Before" class="w-full h-28 object-cover rounded-lg border" />
+                            <div class="text-[10px] font-bold text-slate-500 uppercase mb-1">Foto Before</div>
+                            <a href="<?= e_html($beforeUrl) ?>" target="_blank" class="block">
+                              <img src="<?= e_html($beforeUrl) ?>" alt="Foto Before" class="w-full h-32 object-cover rounded-lg border border-slate-200 hover:opacity-95 transition" />
+                            </a>
                           </div>
                         <?php endif; ?>
                         <?php if (!empty($rep['after_image_path'])): ?>
+                          <?php $afterUrl = storage_url($rep['after_image_path']); ?>
                           <div>
-                            <div class="text-[10px] font-bold text-emerald-700 uppercase mb-1">After</div>
-                            <img src="<?= e_html(PUBLIC_STORAGE_URL . $rep['after_image_path']) ?>" alt="After" class="w-full h-28 object-cover rounded-lg border border-emerald-200" />
+                            <div class="text-[10px] font-bold text-emerald-700 uppercase mb-1">Foto After (Selesai)</div>
+                            <a href="<?= e_html($afterUrl) ?>" target="_blank" class="block">
+                              <img src="<?= e_html($afterUrl) ?>" alt="Foto After" class="w-full h-32 object-cover rounded-lg border border-emerald-200 hover:opacity-95 transition" />
+                            </a>
                           </div>
                         <?php endif; ?>
                       </div>
@@ -1802,8 +2076,28 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                             Lanjutkan Pembayaran
                           </a>
                         <?php endif; ?>
+                        <?php if (($md['payment_status'] ?? '') === 'pending' && !empty($md['midtrans_order_id'])): ?>
+                          <form method="POST" class="inline">
+                            <input type="hidden" name="action" value="sync_payment">
+                            <input type="hidden" name="kind" value="donation">
+                            <input type="hidden" name="order_id" value="<?= e_html($md['midtrans_order_id']) ?>">
+                            <input type="hidden" name="redirect" value="/index.php?page=profile">
+                            <button type="submit" class="rounded-lg border border-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50">
+                              Cek Status
+                            </button>
+                          </form>
+                          <form method="POST" class="inline" onsubmit="return confirm('Batalkan transaksi donasi ini?');">
+                            <input type="hidden" name="action" value="cancel_payment">
+                            <input type="hidden" name="kind" value="donation">
+                            <input type="hidden" name="order_id" value="<?= e_html($md['midtrans_order_id']) ?>">
+                            <input type="hidden" name="redirect" value="/index.php?page=profile">
+                            <button type="submit" class="rounded-lg border border-red-300 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50">
+                              Batalkan
+                            </button>
+                          </form>
+                        <?php endif; ?>
                         <?php if (!empty($md['midtrans_order_id'])): ?>
-                          <a href="<?= e_html(PUBLIC_API_URL) ?>/donations/<?= urlencode($md['midtrans_order_id']) ?>/invoice" target="_blank"
+                          <a href="/invoice.php?type=donation&amp;order_id=<?= urlencode($md['midtrans_order_id']) ?>" target="_blank"
                              class="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
                             Invoice PDF
                           </a>
@@ -1831,7 +2125,7 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                       <div class="flex flex-wrap items-center gap-2">
                         <span class="font-bold text-emerald-700"><?= format_rupiah($mq['total_amount'] ?? 0) ?></span>
                         <?php if (!empty($mq['order_id'])): ?>
-                          <a href="<?= e_html(PUBLIC_API_URL) ?>/qurban/<?= urlencode($mq['order_id']) ?>/invoice" target="_blank"
+                          <a href="/invoice.php?type=qurban&amp;order_id=<?= urlencode($mq['order_id']) ?>" target="_blank"
                              class="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
                             Invoice PDF
                           </a>
@@ -1860,7 +2154,7 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                           <?= (float) ($mz['total_rice_kg'] ?? 0) > 0 && (float) ($mz['total_amount'] ?? 0) <= 0 ? (number_format((float) $mz['total_rice_kg'], 1) . ' kg beras') : format_rupiah($mz['total_amount'] ?? 0) ?>
                         </span>
                         <?php if (!empty($mz['order_id'])): ?>
-                          <a href="<?= e_html(PUBLIC_API_URL) ?>/zakat/<?= urlencode($mz['order_id']) ?>/invoice" target="_blank"
+                          <a href="/invoice.php?type=zakat&amp;order_id=<?= urlencode($mz['order_id']) ?>" target="_blank"
                              class="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">
                             Invoice PDF
                           </a>
@@ -1924,14 +2218,41 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
                 <div class="divide-y divide-slate-100 text-sm">
                   <?php foreach ($myReports as $rep): ?>
                     <?php $rm = $repLabels[$rep['status'] ?? 'open'] ?? $repLabels['open']; ?>
-                    <div class="py-3 space-y-1.5">
+                    <div class="py-3 space-y-2">
                       <div class="flex items-center justify-between gap-2">
-                        <span class="font-semibold text-slate-800"><?= e_html($rep['title'] ?? '-') ?></span>
+                        <div>
+                          <span class="font-semibold text-slate-800"><?= e_html($rep['title'] ?? '-') ?></span>
+                          <?php if (!empty($rep['location'])): ?>
+                            <div class="text-xs text-slate-500">Lokasi: <?= e_html($rep['location']) ?></div>
+                          <?php endif; ?>
+                        </div>
                         <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold <?= $rm['cls'] ?>"><?= e_html($rm['label']) ?></span>
                       </div>
                       <?php if (!empty($rep['notes'])): ?>
                         <div class="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
-                          <?= e_html($rep['notes']) ?>
+                          <strong>Pesan Super Admin:</strong> <?= e_html($rep['notes']) ?>
+                        </div>
+                      <?php endif; ?>
+                      <?php if (!empty($rep['image_path']) || !empty($rep['after_image_path'])): ?>
+                        <div class="grid grid-cols-2 gap-2 pt-1">
+                          <?php if (!empty($rep['image_path'])): ?>
+                            <?php $pBeforeUrl = storage_url($rep['image_path']); ?>
+                            <div>
+                              <div class="text-[10px] font-bold text-slate-500 uppercase mb-1">Foto Before</div>
+                              <a href="<?= e_html($pBeforeUrl) ?>" target="_blank" class="block">
+                                <img src="<?= e_html($pBeforeUrl) ?>" alt="Foto Before" class="w-full h-24 object-cover rounded-lg border border-slate-200" />
+                              </a>
+                            </div>
+                          <?php endif; ?>
+                          <?php if (!empty($rep['after_image_path'])): ?>
+                            <?php $pAfterUrl = storage_url($rep['after_image_path']); ?>
+                            <div>
+                              <div class="text-[10px] font-bold text-emerald-700 uppercase mb-1">Foto After</div>
+                              <a href="<?= e_html($pAfterUrl) ?>" target="_blank" class="block">
+                                <img src="<?= e_html($pAfterUrl) ?>" alt="Foto After" class="w-full h-24 object-cover rounded-lg border border-emerald-200" />
+                              </a>
+                            </div>
+                          <?php endif; ?>
                         </div>
                       <?php endif; ?>
                     </div>
@@ -1964,7 +2285,7 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
           <a href="/index.php?page=announcements" class="hover:text-emerald-700">Warta Masjid</a>
           <a href="/index.php?page=events" class="hover:text-emerald-700">Jadwal Kajian</a>
           <a href="/index.php?page=donations" class="hover:text-emerald-700">Program Donasi</a>
-          <a href="/index.php?page=transparency" class="hover:text-emerald-700">Transparansi Kas</a>
+          <a href="/index.php?page=finance" class="hover:text-emerald-700">Transparansi Kas</a>
         </div>
       </div>
 
@@ -1982,5 +2303,187 @@ $downloadArrowSvg = '<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentCo
       &copy; 2026 Masjid Bukit Gading Cisoka. Seluruh hak cipta dilindungi.
     </div>
   </footer>
+  <!-- Modal Jadwal Salat Lengkap (Spring Enter + Exit Animation) -->
+  <div id="prayerScheduleModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/45 backdrop-blur-[2px] p-4" role="dialog" aria-modal="true" aria-labelledby="prayerModalTitle">
+    <div id="prayerScheduleDialog" class="prayer-modal-enter w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-emerald-100">
+      <div class="flex items-center justify-between gap-3 pb-4 border-b border-slate-100">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-[#14532D]">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 2"/></svg>
+          </div>
+          <div>
+            <h3 id="prayerModalTitle" class="font-extrabold text-slate-900 text-base">Jadwal Salat Hari Ini</h3>
+            <p class="text-xs text-slate-500">Masjid Bukit Gading Cisoka • Tangerang (WIB)</p>
+          </div>
+        </div>
+        <button type="button" onclick="window.closePrayerScheduleModal && window.closePrayerScheduleModal()" class="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition" aria-label="Tutup">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="prayerScheduleList" class="mt-4 space-y-2"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      // 1. Lenis Smooth Scroll (otomatis nonaktif bila prefers-reduced-motion aktif)
+      let lenisInstance = null;
+      window.addEventListener('DOMContentLoaded', () => {
+        if (!prefersReducedMotion && window.Lenis) {
+          lenisInstance = new window.Lenis({
+            duration: 1.08,
+            easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
+            smoothWheel: true,
+          });
+          function raf(time) {
+            lenisInstance.raf(time);
+            requestAnimationFrame(raf);
+          }
+          requestAnimationFrame(raf);
+        }
+      });
+
+      // 2. Perhitungan Jadwal Salat Kemenag RI (Cisoka, Tangerang: -6.2640, 106.4240, UTC+7)
+      function computeCisokaPrayerDay(dateObj) {
+        const lat = -6.2640, lng = 106.4240, tz = 7.0;
+        const startOfYear = new Date(dateObj.getFullYear(), 0, 1);
+        const dayOfYear = Math.floor((new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate()) - startOfYear) / 86400000) + 1;
+        const gamma = (2 * Math.PI / 365) * (dayOfYear - 1);
+        const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gamma) - 0.032077 * Math.sin(gamma) - 0.014615 * Math.cos(2 * gamma) - 0.040849 * Math.sin(2 * gamma));
+        const decl = 0.006918 - 0.399912 * Math.cos(gamma) + 0.070257 * Math.sin(gamma) - 0.006758 * Math.cos(2 * gamma) + 0.000907 * Math.sin(2 * gamma) - 0.002697 * Math.cos(3 * gamma) + 0.00148 * Math.sin(3 * gamma);
+        const latRad = lat * Math.PI / 180;
+        const noonH = 12 + tz - (lng / 15) - (eqTime / 60);
+
+        function ha(altDeg) {
+          const altRad = altDeg * Math.PI / 180;
+          const c = (Math.sin(altRad) - Math.sin(latRad) * Math.sin(decl)) / (Math.cos(latRad) * Math.cos(decl));
+          return Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI / 15;
+        }
+        const asrAlt = Math.atan(1 / (1 + Math.tan(Math.abs(latRad - decl)))) * 180 / Math.PI;
+        const iht = 2 / 60;
+        const subuhH = noonH - ha(-20) + iht;
+        const raw = {
+          Imsak: subuhH - (10 / 60),
+          Subuh: subuhH,
+          Terbit: noonH - ha(-0.833),
+          Dzuhur: noonH + (3 / 60),
+          Ashar: noonH + ha(asrAlt) + iht,
+          Maghrib: noonH + ha(-0.833) + iht,
+          Isya: noonH + ha(-18) + iht,
+        };
+        const allTimes = {}, fardhu = {};
+        Object.keys(raw).forEach((k) => {
+          const mins = Math.max(0, Math.min(1439, Math.round(raw[k] * 60)));
+          const h = Math.floor(mins / 60), m = mins % 60;
+          allTimes[k] = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+          if (k !== 'Imsak' && k !== 'Terbit') {
+            fardhu[k] = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate(), h, m, 0);
+          }
+        });
+        return { allTimes, fardhu };
+      }
+
+      function setRollingBox(el, val) {
+        if (!el) return;
+        const prev = el.getAttribute('data-val');
+        if (prev === val) return;
+        el.setAttribute('data-val', val);
+        if (prefersReducedMotion || !prev) {
+          el.textContent = val;
+          return;
+        }
+        el.innerHTML = val.split('').map((ch, idx) => {
+          const changed = prev[idx] !== ch;
+          return '<span class="' + (changed ? 'digit-roll' : '') + '">' + ch + '</span>';
+        }).join('');
+      }
+
+      let latestState = null;
+      function tickNextPrayer() {
+        const now = new Date();
+        const today = computeCisokaPrayerDay(now);
+        let nextName = null, nextDt = null;
+        for (const [k, dt] of Object.entries(today.fardhu)) {
+          if (dt > now) { nextName = k; nextDt = dt; break; }
+        }
+        if (!nextDt) {
+          const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+          const tmrDay = computeCisokaPrayerDay(tmr);
+          nextName = 'Subuh';
+          nextDt = tmrDay.fardhu.Subuh;
+        }
+        const timeStr = String(nextDt.getHours()).padStart(2, '0') + ':' + String(nextDt.getMinutes()).padStart(2, '0') + ' WIB';
+        const diffSec = Math.max(0, Math.floor((nextDt - now) / 1000));
+        const hh = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+        const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+        const ss = String(diffSec % 60).padStart(2, '0');
+
+        const elName = document.getElementById('npName');
+        const elTime = document.getElementById('npTime');
+        if (elName && elName.textContent !== nextName) elName.textContent = nextName;
+        if (elTime && elTime.textContent !== timeStr) elTime.textContent = timeStr;
+        setRollingBox(document.getElementById('npHH'), hh);
+        setRollingBox(document.getElementById('npMM'), mm);
+        setRollingBox(document.getElementById('npSS'), ss);
+        latestState = { today, nextName };
+      }
+
+      window.openPrayerScheduleModal = function () {
+        if (!latestState) tickNextPrayer();
+        const modal = document.getElementById('prayerScheduleModal');
+        const dialog = document.getElementById('prayerScheduleDialog');
+        const list = document.getElementById('prayerScheduleList');
+        if (!modal || !list || !latestState) return;
+        list.innerHTML = Object.entries(latestState.today.allTimes).map(([pName, pTime]) => {
+          const isNext = pName === latestState.nextName;
+          return '<div class="flex items-center justify-between rounded-2xl px-4 py-3 border transition ' +
+            (isNext ? 'bg-[#14532D] border-[#14532D] text-white font-bold shadow-sm' : 'bg-[#F6FBF8] border-emerald-100 text-slate-800') + '">' +
+            '<div class="flex items-center gap-2.5">' +
+              '<span class="text-sm ' + (isNext ? 'font-extrabold' : 'font-semibold') + '">' + pName + '</span>' +
+              (isNext ? '<span class="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">Berikutnya</span>' : '') +
+            '</div>' +
+            '<span class="text-sm font-extrabold ' + (isNext ? 'text-white' : 'text-[#14532D]') + '">' + pTime + ' WIB</span>' +
+          '</div>';
+        }).join('');
+        dialog.classList.remove('prayer-modal-exit');
+        dialog.classList.add('prayer-modal-enter');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        if (lenisInstance) lenisInstance.stop();
+      };
+
+      window.closePrayerScheduleModal = function () {
+        const modal = document.getElementById('prayerScheduleModal');
+        const dialog = document.getElementById('prayerScheduleDialog');
+        if (!modal || !dialog) return;
+        if (prefersReducedMotion) {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+          if (lenisInstance) lenisInstance.start();
+          return;
+        }
+        dialog.classList.remove('prayer-modal-enter');
+        dialog.classList.add('prayer-modal-exit');
+        setTimeout(() => {
+          modal.classList.add('hidden');
+          modal.classList.remove('flex');
+          if (lenisInstance) lenisInstance.start();
+        }, 180);
+      };
+
+      document.addEventListener('click', (e) => {
+        const modal = document.getElementById('prayerScheduleModal');
+        if (modal && e.target === modal) window.closePrayerScheduleModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.closePrayerScheduleModal();
+      });
+
+      tickNextPrayer();
+      setInterval(tickNextPrayer, 1000);
+    })();
+  </script>
 </body>
 </html>

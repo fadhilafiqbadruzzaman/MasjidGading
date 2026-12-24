@@ -50,7 +50,7 @@ class _TransparencyScreenState extends State<TransparencyScreen> {
       final res = await ApiClient().dio.get('/transparency');
       if (res.data['success'] == true) {
         final list = res.data['data'] as List? ?? [];
-        if (mounted && list.isNotEmpty) {
+        if (mounted) {
           final storage = await LocalStorageService.getInstance();
           await storage.saveData(LocalStorageService.keyTransparencyPrograms, list);
           setState(() {
@@ -75,7 +75,7 @@ class _TransparencyScreenState extends State<TransparencyScreen> {
 
   void _downloadExport(String type) async {
     HapticFeedback.lightImpact();
-    final urlString = '${ApiConstants.baseUrl}/reports/export/$type';
+    final urlString = '${ApiConstants.baseUrl}/finance/export/$type';
     final uri = Uri.parse(urlString);
 
     ScaffoldMessenger.of(context).showSnackBar(

@@ -1,4 +1,4 @@
-// Konfigurasi utama GetMaterialApp, tema, binding awal, dan rute aplikasi.
+// Konfigurasi utama GetMaterialApp, tema Putih-Hijau, LenisScrollBehavior, binding awal, dan rute aplikasi.
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../Inti/Tema/TemaAplikasi.dart';
@@ -24,6 +24,8 @@ class MasjidApp extends StatelessWidget {
       title: 'Masjid BGC',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      scrollBehavior: const LenisScrollBehavior(),
+      transitionDuration: AppTheme.durationNormal,
       initialBinding: AppBindings(),
       initialRoute: AppRoutes.intro,
       getPages: AppPages.pages,

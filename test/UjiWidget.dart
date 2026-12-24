@@ -13,6 +13,7 @@ import 'package:masjidgading/Fitur/Kegiatan/Model/ModelKegiatan.dart';
 import 'package:masjidgading/Fitur/Keuangan/Model/ModelRingkasanKeuangan.dart';
 import 'package:masjidgading/Fitur/Transparansi/Model/ModelTransparansi.dart';
 import 'package:masjidgading/Fitur/Transparansi/Tampilan/LayarDetailProgram.dart';
+import 'package:masjidgading/Bersama/Pengendali/PengendaliAutentikasi.dart';
 import 'package:masjidgading/Bersama/Pengendali/PengendaliNavigasi.dart';
 
 void main() {
@@ -51,11 +52,19 @@ void main() {
         id: 3,
         name: 'H. Dahlan Admin',
         email: 'admin@bgc.com',
-        role: 'admin_masjid',
+        role: 'super_admin',
       );
       expect(admin.isAdmin, true);
       expect(admin.isMarbot, false);
-      expect(admin.roleDisplay, 'Admin Masjid');
+      expect(admin.roleDisplay, 'Super Admin');
+    });
+
+    test('AuthController phone08Regex and emailRegex validate rules accurately', () {
+      expect(AuthController.phone08Regex.hasMatch('081234567890'), true);
+      expect(AuthController.phone08Regex.hasMatch('6281234567890'), false);
+      expect(AuthController.phone08Regex.hasMatch('08123'), false);
+      expect(AuthController.emailRegex.hasMatch('jamaah@masjid-bgc.com'), true);
+      expect(AuthController.emailRegex.hasMatch('dukes@gmail'), false);
     });
 
     test('EventModel calculates capacity and full status accurately', () {
@@ -196,12 +205,17 @@ void main() {
           response: Response(
             requestOptions: req,
             statusCode: 422,
-            data: {'message': 'Email sudah terdaftar'},
+            data: {
+              'message': 'Email sudah terdaftar',
+              'errors': {'email': 'Email sudah digunakan.', 'phone': 'Format nomor HP tidak valid.'},
+            },
           ),
         ),
       );
       expect(validation.type, ApiErrorType.validation);
       expect(validation.message, 'Email sudah terdaftar');
+      expect(validation.fieldErrors['email'], 'Email sudah digunakan.');
+      expect(validation.fieldErrors['phone'], 'Format nomor HP tidak valid.');
 
       final serverErr = ApiException.fromDioException(
         DioException(

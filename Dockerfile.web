@@ -2,8 +2,14 @@ FROM php:8.3-apache
 
 WORKDIR /var/www/html
 
+RUN printf "upload_max_filesize = 20M\npost_max_size = 25M\nmax_execution_time = 60\n" > /usr/local/etc/php/conf.d/uploads.ini
+
 COPY web/ /var/www/html/
 
-RUN chown -R www-data:www-data /var/www/html
+RUN a2enmod headers \
+    && printf '<IfModule mod_headers.c>\n    Header always set X-Content-Type-Options "nosniff"\n    Header always set X-Frame-Options "SAMEORIGIN"\n    Header always set Referrer-Policy "strict-origin-when-cross-origin"\n</IfModule>\n' > /etc/apache2/conf-available/security-headers.conf \
+    && a2enconf security-headers \
+    && sed -i 's/DirectoryIndex .*/DirectoryIndex index.php index.html/' /etc/apache2/mods-enabled/dir.conf \
+    && chown -R www-data:www-data /var/www/html
 
 EXPOSE 80

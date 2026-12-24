@@ -1,4 +1,4 @@
-// Tombol reusable untuk Sign In / Sign Up dengan Google.
+// Tombol reusable untuk Sign In / Sign Up dengan Google + alur linking & lengkapi profil.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -17,24 +17,38 @@ class GoogleAuthButton extends StatelessWidget {
   Future<void> _handleGoogleAuth(BuildContext context) async {
     HapticFeedback.lightImpact();
     final authCtrl = AuthController.to;
-    final success = await authCtrl.loginWithGoogle();
+    final result = await authCtrl.loginWithGoogle();
 
-    if (success && context.mounted) {
-      Get.offAllNamed(AppRoutes.home);
-    } else if (context.mounted && authCtrl.errorMessage.value != null) {
-      HapticFeedback.heavyImpact();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.error_outline, color: Colors.white, size: 18),
-              const SizedBox(width: AppTheme.spaceSM),
-              Expanded(child: Text(authCtrl.errorMessage.value!)),
-            ],
-          ),
-          backgroundColor: AppTheme.error,
-        ),
-      );
+    if (!context.mounted) return;
+    switch (result) {
+      case GoogleAuthResult.success:
+        Get.offAllNamed(AppRoutes.home);
+        break;
+      case GoogleAuthResult.needsProfileCompletion:
+        Get.offAllNamed(AppRoutes.completeProfile);
+        break;
+      case GoogleAuthResult.needsLinking:
+        Get.toNamed(AppRoutes.linkGoogle);
+        break;
+      case GoogleAuthResult.cancelled:
+        break;
+      case GoogleAuthResult.failed:
+        if (authCtrl.errorMessage.value != null) {
+          HapticFeedback.heavyImpact();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Row(
+                children: [
+                  const Icon(Icons.error_outline, color: Colors.white, size: 18),
+                  const SizedBox(width: AppTheme.spaceSM),
+                  Expanded(child: Text(authCtrl.errorMessage.value!)),
+                ],
+              ),
+              backgroundColor: AppTheme.error,
+            ),
+          );
+        }
+        break;
     }
   }
 
@@ -112,4 +126,3 @@ class GoogleAuthButton extends StatelessWidget {
     );
   }
 }
-

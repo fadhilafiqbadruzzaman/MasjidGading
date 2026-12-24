@@ -12,6 +12,8 @@ class EventModel {
   final bool isRegistrationOpen;
   final String status;
   final bool isRegistered;
+  final String? beforeImagePath;
+  final String? afterImagePath;
 
   EventModel({
     required this.id,
@@ -26,6 +28,8 @@ class EventModel {
     required this.isRegistrationOpen,
     required this.status,
     this.isRegistered = false,
+    this.beforeImagePath,
+    this.afterImagePath,
   });
 
   bool get isFull {
@@ -59,6 +63,8 @@ class EventModel {
       isRegistrationOpen: json['is_registration_open'] == 1 || json['is_registration_open'] == true,
       status: json['status'] as String? ?? 'planned',
       isRegistered: json['is_registered'] == 1 || json['is_registered'] == true,
+      beforeImagePath: json['before_image_path']?.toString(),
+      afterImagePath: json['after_image_path']?.toString(),
     );
   }
 }

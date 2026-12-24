@@ -39,7 +39,9 @@ class ApiClient {
         },
         onError: (DioException e, handler) async {
           final path = e.requestOptions.path;
-          final isAuthEndpoint = path.contains('/login') || path.contains('/register');
+          final isAuthEndpoint = path.contains('/login') ||
+              path.contains('/register') ||
+              path.contains('/auth/google');
 
           if (e.response?.statusCode == 401 && !isAuthEndpoint) {
             await _handleTokenExpired();

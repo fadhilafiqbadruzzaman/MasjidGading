@@ -57,6 +57,11 @@ $flashError = $_SESSION['panel_error'] ?? null;
 unset($_SESSION['panel_success'], $_SESSION['panel_error']);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (empty($_POST) && empty($_FILES) && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        $_SESSION['panel_error'] = 'Ukuran file unggahan melebihi batas maksimal server (20 MB). Silakan pilih foto yang lebih kecil.';
+        header('Location: ' . ($_SERVER['REQUEST_URI'] ?: '/panel.php'));
+        exit;
+    }
     $action = $_POST['action'] ?? '';
 
     if ($action === 'update_task_status') {
@@ -72,12 +77,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $reportId = (int) ($_POST['report_id'] ?? 0);
         $status = $_POST['status'] ?? 'open';
         $notes = trim($_POST['notes'] ?? '');
+        $afterErr = php_upload_error_message($_FILES['after_photo'] ?? null, 'Foto After');
+        if ($afterErr !== null) {
+            $_SESSION['panel_error'] = $afterErr;
+            header('Location: /panel.php?tab=reports');
+            exit;
+        }
         $res = api_request('PUT', "/admin/facility-reports/{$reportId}/status", [
             'status' => $status,
             'notes' => $notes !== '' ? $notes : null,
         ], $token);
-        if (!empty($_FILES['after_photo']['tmp_name'])) {
-            api_upload_multipart("/facility-reports/{$reportId}/photo", ['kind' => 'after'], ['file' => $_FILES['after_photo']], $token);
+        if (!empty($res['success']) && !empty($_FILES['after_photo']['tmp_name'])) {
+            $upRes = api_upload_multipart("/facility-reports/{$reportId}/photo", ['kind' => 'after'], ['file' => $_FILES['after_photo']], $token);
+            if (empty($upRes['success'])) {
+                $_SESSION['panel_error'] = 'Status diperbarui, namun Foto After gagal diunggah: ' . ($upRes['message'] ?? 'Format/ukuran tidak didukung.');
+                header('Location: /panel.php?tab=reports');
+                exit;
+            }
         }
         $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Status laporan diperbarui.';
         header('Location: /panel.php?tab=reports');
@@ -235,6 +251,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'status' => $_POST['status'] ?? 'active',
         ], $token);
         $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Kampanye dibuat.';
+        header('Location: /panel.php?tab=campaigns');
+        exit;
+    }
+
+    if ($action === 'create_campaign_distribution' && $isAdmin) {
+        $res = api_request('POST', '/admin/campaign-distributions', [
+            'campaign_id' => (int) ($_POST['campaign_id'] ?? 0),
+            'amount_used' => (float) ($_POST['amount_used'] ?? 0),
+            'realization_date' => trim($_POST['realization_date'] ?? date('Y-m-d')),
+            'description' => trim($_POST['description'] ?? ''),
+            'notes' => trim($_POST['notes'] ?? ''),
+        ], $token);
+        $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Penyaluran kampanye dicatat.';
+        header('Location: /panel.php?tab=campaigns');
+        exit;
+    }
+
+    if ($action === 'delete_campaign_distribution' && $isAdmin) {
+        $id = (int) ($_POST['id'] ?? 0);
+        $res = api_request('DELETE', "/admin/campaign-distributions/{$id}", null, $token);
+        $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Penyaluran kampanye dihapus.';
         header('Location: /panel.php?tab=campaigns');
         exit;
     }
@@ -523,6 +560,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'create_zakat_distribution' && $isAdmin) {
+        $proofErr = php_upload_error_message($_FILES['proof_image'] ?? null, 'Foto bukti penyaluran zakat');
+        if ($proofErr !== null) {
+            $_SESSION['panel_error'] = $proofErr;
+            header('Location: /panel.php?tab=zakat');
+            exit;
+        }
         $fields = [
             'mustahik_name' => trim($_POST['mustahik_name'] ?? ''),
             'asnaf_category' => $_POST['asnaf_category'] ?? 'fakir',
@@ -538,6 +581,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $res = api_upload_multipart('/admin/zakat-distributions', $fields, $files, $token);
         $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Bukti penyaluran zakat disimpan.';
+        header('Location: /panel.php?tab=zakat');
+        exit;
+    }
+
+    if ($action === 'upload_zakat_dist_photo' && $isAdmin) {
+        $distId = (int) ($_POST['dist_id'] ?? 0);
+        $proofErr = php_upload_error_message($_FILES['proof_image'] ?? null, 'Foto bukti penyaluran zakat');
+        if ($proofErr !== null) {
+            $_SESSION['panel_error'] = $proofErr;
+            header('Location: /panel.php?tab=zakat');
+            exit;
+        }
+        if ($distId > 0 && !empty($_FILES['proof_image']['tmp_name'])) {
+            $res = api_upload_multipart("/admin/zakat-distributions/{$distId}/photo", [], ['proof_image' => $_FILES['proof_image']], $token);
+            $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Foto bukti penyaluran zakat diperbarui.';
+        } else {
+            $_SESSION['panel_error'] = 'Silakan pilih file foto bukti penyaluran terlebih dahulu.';
+        }
         header('Location: /panel.php?tab=zakat');
         exit;
     }
@@ -561,9 +622,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($action === 'update_donation_status' && $isAdmin) {
         $id = (int) ($_POST['id'] ?? 0);
-        $st = $_POST['status'] ?? 'cancelled';
-        $res = api_request('PUT', "/admin/donations/{$id}/status?status=" . urlencode($st), null, $token);
-        $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Status donasi diperbarui.';
+        $payload = [];
+        if (isset($_POST['status']) && trim((string) $_POST['status']) !== '') {
+            $payload['status'] = trim((string) $_POST['status']);
+        }
+        if (isset($_POST['amount']) && trim((string) $_POST['amount']) !== '') {
+            $payload['amount'] = max(0, (float) $_POST['amount']);
+        }
+        $res = api_request('PUT', "/admin/donations/{$id}", $payload, $token);
+        $_SESSION[!empty($res['success']) ? 'panel_success' : 'panel_error'] = $res['message'] ?? 'Transaksi donasi diperbarui.';
         header('Location: /panel.php?tab=campaigns');
         exit;
     }
@@ -601,6 +668,7 @@ $reports = api_request('GET', '/admin/facility-reports', null, $token)['data'] ?
 $announcements = $isAdmin ? (api_request('GET', '/admin/announcements', null, $token)['data'] ?? []) : (api_request('GET', '/announcements?per_page=30')['data']['data'] ?? []);
 $events = api_request('GET', '/events?per_page=50&include_past=true')['data']['data'] ?? [];
 $campaigns = api_request('GET', '/donation-campaigns?per_page=50&include_completed=true')['data']['data'] ?? [];
+$campaignDistributions = $isAdmin ? (api_request('GET', '/campaign-distributions')['data'] ?? []) : [];
 $donationsList = $isAdmin ? (api_request('GET', '/admin/donations', null, $token)['data'] ?? []) : [];
 
 $socialApps = $isAdmin ? (api_request('GET', '/admin/social-applications', null, $token)['data'] ?? []) : [];
@@ -1187,28 +1255,6 @@ if ($isAdmin) {
                       </form>
                     </div>
                   </div>
-                  <?php if ($evStatus === 'completed'): ?>
-                    <div class="pt-2 border-t border-gray-200/70 flex flex-wrap items-center gap-3 text-[11px]">
-                      <?php if (!empty($ev['before_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($ev['before_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto Before</a>
-                      <?php endif; ?>
-                      <?php if (!empty($ev['after_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($ev['after_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto After</a>
-                      <?php endif; ?>
-                      <form method="POST" enctype="multipart/form-data" class="flex flex-wrap items-center gap-1.5">
-                        <input type="hidden" name="action" value="upload_before_after" />
-                        <input type="hidden" name="entity" value="event" />
-                        <input type="hidden" name="entity_id" value="<?= (int) ($ev['id'] ?? 0) ?>" />
-                        <input type="hidden" name="redirect_tab" value="events" />
-                        <select name="kind" class="rounded border border-gray-300 px-1.5 py-0.5 text-[11px]">
-                          <option value="before">Before</option>
-                          <option value="after">After</option>
-                        </select>
-                        <input type="file" name="photo" accept="image/*" required class="text-[11px] text-gray-500 w-36" />
-                        <button type="submit" class="rounded bg-gray-800 text-white px-2 py-0.5 text-[11px] font-semibold">Upload</button>
-                      </form>
-                    </div>
-                  <?php endif; ?>
                 </div>
               <?php endforeach; ?>
               <?= render_pagination($__cur_events, $__totp_events, $__tot_events, '/panel.php?tab=events&st=' . urlencode($evFilter), 'p') ?>
@@ -1374,7 +1420,11 @@ if ($isAdmin) {
                         <span class="font-semibold text-sm text-gray-900"><?= e_html($c['title'] ?? '-') ?></span>
                         <span class="rounded-full px-2 py-0.5 text-[10px] font-bold <?= $cDone ? 'bg-gray-200 text-gray-700' : 'bg-emerald-50 text-emerald-700' ?>"><?= $cDone ? 'Selesai' : 'Aktif' ?></span>
                       </div>
-                      <div class="text-xs text-gray-500 mt-1">Terkumpul <?= format_rupiah($cCol) ?> / <?= format_rupiah($c['target_amount'] ?? 0) ?> (<?= $cPct ?>%)</div>
+                      <div class="text-xs text-gray-500 mt-1">
+                        Terkumpul <?= format_rupiah($cCol) ?> / <?= format_rupiah($c['target_amount'] ?? 0) ?> (<?= $cPct ?>%)
+                        • Tersalurkan <strong class="text-emerald-700"><?= format_rupiah($c['disbursed_amount'] ?? 0) ?></strong>
+                        • Sisa <strong class="text-amber-700"><?= format_rupiah($c['remaining_amount'] ?? max(0, $cCol - (float) ($c['disbursed_amount'] ?? 0))) ?></strong>
+                      </div>
                       <div class="w-full bg-gray-200 rounded-full h-1.5 mt-1.5 overflow-hidden">
                         <div class="h-1.5 rounded-full <?= $cDone ? 'bg-gray-500' : 'bg-emerald-600' ?>" style="width: <?= $cPct ?>%"></div>
                       </div>
@@ -1391,10 +1441,10 @@ if ($isAdmin) {
                   <?php if ($cDone): ?>
                     <div class="pt-2 border-t border-gray-200/70 flex flex-wrap items-center gap-3 text-[11px]">
                       <?php if (!empty($c['before_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($c['before_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto Before</a>
+                        <a href="<?= e_html(storage_url($c['before_image_path'])) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto Before</a>
                       <?php endif; ?>
                       <?php if (!empty($c['after_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($c['after_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto After</a>
+                        <a href="<?= e_html(storage_url($c['after_image_path'])) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto After</a>
                       <?php endif; ?>
                       <form method="POST" enctype="multipart/form-data" class="flex flex-wrap items-center gap-1.5">
                         <input type="hidden" name="action" value="upload_before_after" />
@@ -1419,6 +1469,74 @@ if ($isAdmin) {
             </div>
           </div>
 
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
+            <div class="lg:col-span-5 bg-white rounded-xl border border-gray-200 p-6 h-fit">
+              <h2 class="font-bold text-gray-900 mb-1">Catat Penyaluran Dana Kampanye</h2>
+              <p class="text-xs text-gray-500 mb-4">Tercatat di laporan keuangan (PDF/Excel) &amp; Jejak Amanah. Tidak dapat melebihi sisa dana terkumpul.</p>
+              <form method="POST" class="space-y-3">
+                <input type="hidden" name="action" value="create_campaign_distribution" />
+                <div>
+                  <label class="block text-xs font-semibold text-gray-700 mb-1">Pilih Kampanye Donasi</label>
+                  <select name="campaign_id" required class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                    <option value="">-- Pilih Kampanye --</option>
+                    <?php foreach ($campaigns as $cOpt): ?>
+                      <?php
+                        $cOptCol = (float) ($cOpt['collected_amount'] ?? 0);
+                        $cOptDis = (float) ($cOpt['disbursed_amount'] ?? 0);
+                        $cOptRem = max(0, $cOptCol - $cOptDis);
+                      ?>
+                      <option value="<?= (int) $cOpt['id'] ?>">
+                        <?= e_html($cOpt['title'] ?? '-') ?> (Sisa: <?= format_rupiah($cOptRem) ?>)
+                      </option>
+                    <?php endforeach; ?>
+                  </select>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-semibold text-gray-700 mb-1">Nominal Disalurkan (Rp)</label>
+                    <input type="number" name="amount_used" required min="1000" step="1000" placeholder="100000" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-gray-700 mb-1">Tanggal Penyaluran</label>
+                    <input type="date" name="realization_date" required value="<?= date('Y-m-d') ?>" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-gray-700 mb-1">Keterangan Penyaluran</label>
+                  <input type="text" name="description" required placeholder="Misal: Pembelian komponen / penyerahan ke penerima" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-gray-700 mb-1">Catatan (opsional)</label>
+                  <textarea name="notes" rows="2" placeholder="Nomor kwitansi / penerima / rincian" class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
+                </div>
+                <button type="submit" class="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 text-sm">Simpan Penyaluran Dana</button>
+              </form>
+            </div>
+            <div class="lg:col-span-7 bg-white rounded-xl border border-gray-200 divide-y divide-gray-100 min-w-0">
+              <div class="px-5 py-3.5 font-bold text-sm text-gray-900">Riwayat Penyaluran Dana Kampanye (<?= count($campaignDistributions) ?>)</div>
+              <?php foreach ($campaignDistributions as $cd): ?>
+                <div class="p-4 flex justify-between items-start gap-4">
+                  <div class="min-w-0">
+                    <div class="font-semibold text-sm text-gray-900"><?= e_html($cd['campaign_title'] ?? '-') ?></div>
+                    <div class="text-xs text-gray-700 mt-0.5"><?= e_html($cd['description'] ?? '-') ?></div>
+                    <div class="text-xs text-gray-500 mt-0.5">
+                      <strong class="text-emerald-700"><?= format_rupiah($cd['amount_used'] ?? 0) ?></strong> • <?= e_html(substr((string) ($cd['realization_date'] ?? ''), 0, 10)) ?>
+                      <?php if (!empty($cd['notes'])): ?> • <?= e_html($cd['notes']) ?><?php endif; ?>
+                    </div>
+                  </div>
+                  <form method="POST" onsubmit="return confirm('Hapus catatan penyaluran ini?')">
+                    <input type="hidden" name="action" value="delete_campaign_distribution" />
+                    <input type="hidden" name="id" value="<?= (int) ($cd['id'] ?? 0) ?>" />
+                    <button type="submit" class="text-xs font-semibold text-red-600 hover:text-red-700">Hapus</button>
+                  </form>
+                </div>
+              <?php endforeach; ?>
+              <?php if (empty($campaignDistributions)): ?>
+                <div class="px-5 py-8 text-center text-sm text-gray-400">Belum ada penyaluran dana kampanye yang dicatat.</div>
+              <?php endif; ?>
+            </div>
+          </div>
+
           <div class="bg-white rounded-xl border border-gray-200 overflow-hidden mt-6">
             <div class="px-6 py-4 border-b border-gray-200 font-bold text-gray-900">Daftar Transaksi Donasi Masuk &amp; Invoice</div>
             <div class="overflow-x-auto">
@@ -1436,35 +1554,42 @@ if ($isAdmin) {
                   <?php foreach ($__pg_dons as $don): ?>
                     <?php
                       $donSt = strtolower((string) ($don['payment_status'] ?? 'pending'));
+                      $isDonPaid = in_array($donSt, ['paid', 'success', 'settlement'], true);
+                      $isDonCancelled = in_array($donSt, ['cancelled', 'failed', 'expired'], true);
                       $donCampDone = strtolower((string) ($don['campaign_status'] ?? 'active')) === 'completed';
+                      $donOrderId = trim((string) ($don['order_id'] ?? ($don['midtrans_order_id'] ?? '')));
+                      $donFormId = 'don-form-' . (int) ($don['id'] ?? 0);
                     ?>
                     <tr class="<?= $donCampDone ? 'opacity-60 bg-gray-50' : '' ?>">
                       <td class="px-5 py-3.5">
                         <div class="font-semibold text-gray-900"><?= e_html($don['donor_name'] ?? 'Hamba Allah') ?></div>
-                        <div class="text-xs text-gray-500"><?= e_html($don['campaign_title'] ?? '-') ?> • <?= e_html($don['order_id'] ?? '') ?></div>
+                        <div class="text-xs text-gray-500"><?= e_html($don['campaign_title'] ?? '-') ?><?= $donOrderId !== '' ? ' • ' . e_html($donOrderId) : '' ?></div>
                       </td>
-                      <td class="px-5 py-3.5 font-bold text-emerald-700"><?= format_rupiah($don['amount'] ?? 0) ?></td>
                       <td class="px-5 py-3.5">
-                        <form method="POST" class="flex items-center gap-1.5">
+                        <div class="font-bold text-emerald-700 mb-1"><?= format_rupiah($don['amount'] ?? 0) ?></div>
+                        <input type="number" name="amount" form="<?= e_html($donFormId) ?>" min="1000" step="500" value="<?= (int) round((float) ($don['amount'] ?? 0)) ?>" class="w-28 rounded-lg border border-gray-300 px-2 py-1 text-xs text-gray-800" title="Edit nominal donasi" />
+                      </td>
+                      <td class="px-5 py-3.5">
+                        <form id="<?= e_html($donFormId) ?>" method="POST" class="flex items-center gap-1.5">
                           <input type="hidden" name="action" value="update_donation_status" />
                           <input type="hidden" name="id" value="<?= (int) ($don['id'] ?? 0) ?>" />
-                          <select name="status" class="rounded-lg border border-gray-300 px-2 py-1 text-xs">
-                            <option value="pending" <?= $donSt === 'pending' ? 'selected' : '' ?>>PENDING</option>
-                            <option value="paid" <?= $donSt === 'paid' ? 'selected' : '' ?>>PAID</option>
-                            <option value="cancelled" <?= $donSt === 'cancelled' ? 'selected' : '' ?>>CANCELLED</option>
+                          <select name="status" class="rounded-lg border border-gray-300 px-2 py-1 text-xs font-semibold <?= $isDonPaid ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : ($isDonCancelled ? 'text-red-700 bg-red-50 border-red-200' : 'text-amber-700 bg-amber-50 border-amber-200') ?>">
+                            <option value="pending" <?= (!$isDonPaid && !$isDonCancelled) ? 'selected' : '' ?>>PENDING</option>
+                            <option value="success" <?= $isDonPaid ? 'selected' : '' ?>>PAID / LUNAS</option>
+                            <option value="cancelled" <?= $isDonCancelled ? 'selected' : '' ?>>CANCELLED</option>
                           </select>
-                          <button type="submit" class="rounded-lg bg-emerald-600 text-white px-2.5 py-1 text-xs font-semibold">Ubah</button>
+                          <button type="submit" class="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-xs font-semibold">Simpan</button>
                         </form>
                       </td>
                       <td class="px-5 py-3.5">
-                        <div class="flex items-center gap-3">
-                          <?php if (!empty($don['order_id'])): ?>
-                            <a href="http://localhost:8000/api/invoices/<?= urlencode($don['order_id']) ?>/pdf" target="_blank" class="text-xs font-semibold text-indigo-700 hover:underline">Invoice PDF</a>
+                        <div class="flex flex-wrap items-center gap-2.5">
+                          <?php if ($donOrderId !== ''): ?>
+                            <a href="/invoice.php?type=donation&amp;order_id=<?= urlencode($donOrderId) ?>" target="_blank" class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">Invoice PDF</a>
                           <?php endif; ?>
                           <form method="POST" onsubmit="return confirm('Hapus transaksi donasi ini?')">
                             <input type="hidden" name="action" value="delete_donation" />
                             <input type="hidden" name="id" value="<?= (int) ($don['id'] ?? 0) ?>" />
-                            <button type="submit" class="text-xs font-semibold text-red-600">Hapus</button>
+                            <button type="submit" class="text-xs font-semibold text-red-600 hover:underline">Hapus</button>
                           </form>
                         </div>
                       </td>
@@ -1635,7 +1760,12 @@ if ($isAdmin) {
                         </td>
                         <td class="px-5 py-4"><?= (int) ($participant['shares_count'] ?? 0) ?></td>
                         <td class="px-5 py-4">
-                          <span class="rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase <?= ($participant['payment_status'] ?? '') === 'paid' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700' ?>"><?= e_html($participant['payment_status'] ?? '-') ?></span>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase <?= in_array(strtolower((string) ($participant['payment_status'] ?? '')), ['paid', 'success'], true) ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700' ?>"><?= e_html($participant['payment_status'] ?? '-') ?></span>
+                            <?php if (!empty($participant['order_id'])): ?>
+                              <a href="/invoice.php?type=qurban&amp;order_id=<?= urlencode($participant['order_id']) ?>" target="_blank" class="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100">Invoice PDF</a>
+                            <?php endif; ?>
+                          </div>
                         </td>
                         <td class="px-5 py-4">
                           <form method="POST" class="flex items-center gap-2">
@@ -1646,14 +1776,17 @@ if ($isAdmin) {
                               <?php foreach ($qurbanAnimals as $an): ?>
                                 <?php
                                   $anType = strtolower($an['animal_type'] ?? '');
+                                  $pPkgId = (int) ($participant['qurban_package_id'] ?? 0);
+                                  $anPkgId = !empty($an['package_id']) ? (int) $an['package_id'] : 0;
                                   $isCurrent = (int) ($participant['animal_id'] ?? 0) === (int) ($an['id'] ?? 0);
                                   $assigned = (int) ($an['assigned_shares'] ?? 0);
                                   $maxSh = (int) ($an['max_shares'] ?? 1);
+                                  if (!$isCurrent && $pPkgId > 0 && $anPkgId > 0 && $pPkgId !== $anPkgId) continue;
                                   if (!$isCurrent && $pType && $anType && $pType !== $anType) continue;
                                   if (!$isCurrent && $assigned >= $maxSh) continue;
                                 ?>
                                 <option value="<?= (int) $an['id'] ?>" <?= $isCurrent ? 'selected' : '' ?>>
-                                  <?= e_html($an['tag_number'] ?? '-') ?> (<?= strtoupper($anType) ?> • <?= $assigned ?>/<?= $maxSh ?> • <?= e_html($an['status'] ?? '-') ?>)
+                                  <?= e_html($an['tag_number'] ?? '-') ?> (<?= strtoupper($anType) ?><?= !empty($an['weight_kg']) ? ' • ' . e_html($an['weight_kg']) . ' kg' : '' ?> • <?= $assigned ?>/<?= $maxSh ?> • <?= e_html($an['status'] ?? '-') ?>)
                                 </option>
                               <?php endforeach; ?>
                             </select>
@@ -1690,7 +1823,11 @@ if ($isAdmin) {
                       <span class="font-bold text-xs text-gray-900"><?= e_html($an['tag_number'] ?? '-') ?> (<?= strtoupper(e_html($an['animal_type'] ?? '-')) ?>)</span>
                       <span class="rounded-full px-2 py-0.5 text-[10px] font-bold <?= ($an['status'] ?? '') === 'disembelih' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700' ?>"><?= e_html($an['status'] ?? '-') ?></span>
                     </div>
-                    <div class="text-xs text-gray-500 mt-1">Total Distribusi: <strong class="text-emerald-700"><?= (float) ($an['distributed_kg'] ?? 0) ?> kg</strong></div>
+                    <div class="text-xs text-gray-500 mt-1">
+                      Bobot: <strong><?= number_format((float) ($an['weight_kg'] ?? 0), 1) ?> kg</strong>
+                      • Tersalurkan: <strong class="text-emerald-700"><?= number_format((float) ($an['distributed_kg'] ?? 0), 1) ?> kg</strong>
+                      • Sisa: <strong class="text-amber-700"><?= number_format((float) ($an['remaining_kg'] ?? max(0, (float) ($an['weight_kg'] ?? 0) - (float) ($an['distributed_kg'] ?? 0))), 1) ?> kg</strong>
+                    </div>
                   </div>
                 <?php endforeach; ?>
               </div>
@@ -1705,7 +1842,7 @@ if ($isAdmin) {
                     <option value="">-- Pilih Sumber Hewan Qurban --</option>
                     <?php foreach ($qurbanAnimals as $an): ?>
                       <option value="<?= (int) $an['id'] ?>" <?= (int) ($editDist['animal_id'] ?? 0) === (int) $an['id'] ? 'selected' : '' ?>>
-                        <?= e_html($an['tag_number'] ?? '-') ?> — <?= strtoupper(e_html($an['animal_type'] ?? '-')) ?> (<?= e_html($an['status'] ?? '-') ?>)
+                        <?= e_html($an['tag_number'] ?? '-') ?> — <?= strtoupper(e_html($an['animal_type'] ?? '-')) ?> (Sisa: <?= number_format((float) ($an['remaining_kg'] ?? max(0, (float) ($an['weight_kg'] ?? 0) - (float) ($an['distributed_kg'] ?? 0))), 1) ?> kg / <?= number_format((float) ($an['weight_kg'] ?? 0), 1) ?> kg)
                       </option>
                     <?php endforeach; ?>
                   </select>
@@ -1773,12 +1910,13 @@ if ($isAdmin) {
               $st = strtolower((string) ($sItem['status'] ?? 'pending'));
               if ($st === 'approved') $saCntApp++;
               elseif ($st === 'rejected') $saCntRej++;
-              elseif ($st === 'completed') $saCntDone++;
+              elseif (in_array($st, ['completed', 'distributed'], true)) $saCntDone++;
               else $saCntPend++;
             }
             $filteredSa = array_values(array_filter($socialApps, function ($sItem) use ($saFilter) {
               $st = strtolower((string) ($sItem['status'] ?? 'pending'));
               if ($saFilter === 'all') return true;
+              if ($saFilter === 'completed') return in_array($st, ['completed', 'distributed'], true);
               return $st === $saFilter;
             }));
           ?>
@@ -1808,13 +1946,14 @@ if ($isAdmin) {
                   <?php [$__pg_socialApps, $__cur_socialApps, $__totp_socialApps, $__tot_socialApps] = paginate_items($filteredSa, 'p', 20); ?>
                   <?php foreach ($__pg_socialApps as $sa): ?>
                     <?php
-                      $saSt = strtolower($sa['status'] ?? 'pending');
-                      $saMuted = in_array($saSt, ['rejected', 'completed'], true);
-                      $saBadgeCls = $saSt === 'approved' ? 'bg-emerald-50 text-emerald-700' : ($saSt === 'rejected' ? 'bg-red-50 text-red-700' : ($saSt === 'completed' ? 'bg-gray-200 text-gray-700' : 'bg-amber-50 text-amber-700'));
-                      $saLabel = match ($saSt) {
-                        'approved' => 'Disetujui',
-                        'rejected' => 'Ditolak',
-                        'completed' => 'Selesai Disalurkan',
+                      $saSt = strtolower((string) ($sa['status'] ?? 'pending'));
+                      $isSaDone = in_array($saSt, ['completed', 'distributed'], true);
+                      $saMuted = ($saSt === 'rejected' || $isSaDone);
+                      $saBadgeCls = $saSt === 'approved' ? 'bg-emerald-50 text-emerald-700' : ($saSt === 'rejected' ? 'bg-red-50 text-red-700' : ($isSaDone ? 'bg-gray-200 text-gray-700' : 'bg-amber-50 text-amber-700'));
+                      $saLabel = match (true) {
+                        $saSt === 'approved' => 'Disetujui',
+                        $saSt === 'rejected' => 'Ditolak',
+                        $isSaDone => 'Selesai Disalurkan',
                         default => 'Menunggu',
                       };
                     ?>
@@ -1837,9 +1976,9 @@ if ($isAdmin) {
                           <input type="hidden" name="id" value="<?= (int) ($sa['id'] ?? 0) ?>" />
                           <input type="text" name="notes" value="<?= e_html($sa['notes'] ?? '') ?>" placeholder="Pesan untuk pemohon..." class="rounded-lg border border-gray-300 px-2.5 py-1 text-xs w-44" />
                           <select name="status" class="rounded-lg border border-gray-300 px-2 py-1 text-xs">
-                            <option value="pending" <?= $saSt === 'pending' ? 'selected' : '' ?>>Menunggu</option>
+                            <option value="pending" <?= (!$isSaDone && !in_array($saSt, ['approved', 'rejected'], true)) ? 'selected' : '' ?>>Menunggu</option>
                             <option value="approved" <?= $saSt === 'approved' ? 'selected' : '' ?>>Setujui</option>
-                            <option value="completed" <?= $saSt === 'completed' ? 'selected' : '' ?>>Selesai Disalurkan</option>
+                            <option value="distributed" <?= $isSaDone ? 'selected' : '' ?>>Selesai Disalurkan</option>
                             <option value="rejected" <?= $saSt === 'rejected' ? 'selected' : '' ?>>Tolak</option>
                           </select>
                           <button type="submit" class="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-xs font-semibold">Simpan</button>
@@ -1877,11 +2016,7 @@ if ($isAdmin) {
             $pThisYearEnd = date('Y-12-31');
             $txPeriodLabel = $financeLive['period_label'] ?? 'Semua Periode';
           ?>
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
-            <div class="bg-white rounded-xl p-4 border border-gray-200">
-              <div class="text-xs font-medium text-gray-500">Saldo Awal Periode</div>
-              <div class="text-xl font-bold text-gray-700 mt-1"><?= format_rupiah($financeLive['opening_balance'] ?? 0) ?></div>
-            </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
             <div class="bg-white rounded-xl p-4 border border-gray-200">
               <div class="text-xs font-medium text-gray-500">Total Pemasukan</div>
               <div class="text-xl font-bold text-emerald-700 mt-1"><?= format_rupiah($financeLive['total_income'] ?? 0) ?></div>
@@ -1893,6 +2028,7 @@ if ($isAdmin) {
             <div class="bg-white rounded-xl p-4 border border-emerald-200 bg-emerald-50/40">
               <div class="text-xs font-semibold text-emerald-800">Saldo Akhir Kas</div>
               <div class="text-xl font-bold text-amber-600 mt-1"><?= format_rupiah($financeLive['ending_balance'] ?? 0) ?></div>
+              <div class="text-[11px] text-emerald-700/80 mt-0.5">Pemasukan − Pengeluaran</div>
             </div>
           </div>
           <div class="bg-white rounded-xl border border-gray-200 p-5">
@@ -2275,26 +2411,34 @@ if ($isAdmin) {
                         <div class="text-xs text-gray-500"><?= e_html($rep['location'] ?? '-') ?> • <?= e_html($rep['description'] ?? '') ?></div>
                         <?php if (!empty($rep['notes'])): ?>
                           <div class="mt-1.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
-                            Pesan terakhir: <?= e_html($rep['notes']) ?>
+                            <strong>Pesan ke Jamaah:</strong> <?= e_html($rep['notes']) ?>
                           </div>
                         <?php endif; ?>
-                        <?php if (!empty($rep['image_path']) || !empty($rep['after_image_path'])): ?>
-                          <div class="flex gap-2 mt-2">
-                            <?php if (!empty($rep['image_path'])): ?>
-                              <a href="<?= e_html(PUBLIC_STORAGE_URL . $rep['image_path']) ?>" target="_blank" class="text-[11px] text-slate-600 underline">Foto Before</a>
-                            <?php endif; ?>
-                            <?php if (!empty($rep['after_image_path'])): ?>
-                              <a href="<?= e_html(PUBLIC_STORAGE_URL . $rep['after_image_path']) ?>" target="_blank" class="text-[11px] text-emerald-700 font-semibold underline">Foto After</a>
-                            <?php endif; ?>
-                          </div>
-                        <?php endif; ?>
+                        <div class="flex flex-wrap gap-3 mt-2.5">
+                          <?php if (!empty($rep['image_path'])): ?>
+                            <?php $admBeforeUrl = storage_url($rep['image_path']); ?>
+                            <a href="<?= e_html($admBeforeUrl) ?>" target="_blank" class="block group">
+                              <div class="text-[10px] font-bold text-gray-500 uppercase mb-1">Foto Before (Jamaah)</div>
+                              <img src="<?= e_html($admBeforeUrl) ?>" alt="Foto Before" class="w-28 h-20 object-cover rounded-lg border border-gray-200 group-hover:ring-2 group-hover:ring-emerald-400 transition" />
+                            </a>
+                          <?php else: ?>
+                            <div class="text-[11px] text-gray-400 italic">Tanpa foto Before</div>
+                          <?php endif; ?>
+                          <?php if (!empty($rep['after_image_path'])): ?>
+                            <?php $admAfterUrl = storage_url($rep['after_image_path']); ?>
+                            <a href="<?= e_html($admAfterUrl) ?>" target="_blank" class="block group">
+                              <div class="text-[10px] font-bold text-emerald-700 uppercase mb-1">Foto After (Selesai)</div>
+                              <img src="<?= e_html($admAfterUrl) ?>" alt="Foto After" class="w-28 h-20 object-cover rounded-lg border border-emerald-200 group-hover:ring-2 group-hover:ring-emerald-500 transition" />
+                            </a>
+                          <?php endif; ?>
+                        </div>
                       </td>
                       <td class="px-5 py-4 align-top text-xs text-gray-600 whitespace-nowrap"><?= e_html($rep['reporter_name'] ?? '-') ?></td>
                       <td class="px-5 py-4 align-top whitespace-nowrap">
                         <span class="rounded-full px-2.5 py-1 text-xs font-semibold <?= $stMeta['cls'] ?>"><?= e_html($stMeta['label']) ?></span>
                       </td>
                       <td class="px-5 py-4 align-top">
-                        <form method="POST" enctype="multipart/form-data" class="flex flex-col gap-2 min-w-[260px]">
+                        <form method="POST" enctype="multipart/form-data" class="flex flex-col gap-2 min-w-[270px]">
                           <input type="hidden" name="action" value="update_report_status" />
                           <input type="hidden" name="report_id" value="<?= (int) ($rep['id'] ?? 0) ?>" />
                           <div class="flex gap-2">
@@ -2304,10 +2448,15 @@ if ($isAdmin) {
                               <option value="in_progress" <?= $stKey === 'in_progress' ? 'selected' : '' ?>>Dikerjakan</option>
                               <option value="resolved" <?= $stKey === 'resolved' ? 'selected' : '' ?>>Selesai</option>
                             </select>
-                            <input type="text" name="notes" placeholder="Pesan ke pelapor..." value="<?= e_html($rep['notes'] ?? '') ?>" class="flex-1 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs" />
-                            <button type="submit" class="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold">Simpan</button>
+                            <input type="text" name="notes" placeholder="Tulis pesan balasan ke jamaah..." value="<?= e_html($rep['notes'] ?? '') ?>" class="flex-1 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs" />
                           </div>
-                          <input type="file" name="after_photo" accept="image/*" class="text-[11px] text-gray-500" title="Upload Foto After (opsional)" />
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <label class="text-[11px] text-gray-600 flex-1">
+                              <span class="font-semibold block mb-0.5">Foto After (Bukti Selesai):</span>
+                              <input type="file" name="after_photo" accept="image/*" class="text-[11px] text-gray-500 w-full" />
+                            </label>
+                            <button type="submit" class="rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 text-xs font-semibold shrink-0">Simpan</button>
+                          </div>
                         </form>
                         <?php if ($isAdmin): ?>
                           <form method="POST" class="mt-1.5" onsubmit="return confirm('Hapus laporan ini?')">
@@ -2438,10 +2587,10 @@ if ($isAdmin) {
                   <?php if ($spSt === 'completed'): ?>
                     <div class="pt-2 border-t border-gray-200/70 flex flex-wrap items-center gap-3 text-[11px]">
                       <?php if (!empty($sp['before_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($sp['before_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto Before</a>
+                        <a href="<?= e_html(storage_url($sp['before_image_path'])) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto Before</a>
                       <?php endif; ?>
                       <?php if (!empty($sp['after_image_path'])): ?>
-                        <a href="http://localhost:8000<?= e_html($sp['after_image_path']) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto After</a>
+                        <a href="<?= e_html(storage_url($sp['after_image_path'])) ?>" target="_blank" class="text-emerald-700 font-semibold underline">Foto After</a>
                       <?php endif; ?>
                       <form method="POST" enctype="multipart/form-data" class="flex flex-wrap items-center gap-1.5">
                         <input type="hidden" name="action" value="upload_before_after" />
@@ -2603,8 +2752,8 @@ if ($isAdmin) {
                               <button type="submit" class="rounded bg-emerald-600 text-white px-2 py-1 text-xs font-semibold">Set</button>
                             </form>
                             <?php if (!empty($zt['order_id'])): ?>
-                              <a href="<?= e_html(PUBLIC_API_URL) ?>/zakat/<?= urlencode($zt['order_id']) ?>/invoice" target="_blank"
-                                 class="rounded border border-gray-300 px-2.5 py-1 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+                              <a href="/invoice.php?type=zakat&amp;order_id=<?= urlencode($zt['order_id']) ?>" target="_blank"
+                                 class="rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
                                 Invoice PDF
                               </a>
                             <?php endif; ?>
@@ -2658,15 +2807,31 @@ if ($isAdmin) {
                 <?php [$__pg_zd, $__cur_zd, $__totp_zd, $__tot_zd] = paginate_items($zakatDistributions, 'p_zd', 20); ?>
                 <?php foreach ($__pg_zd as $zd): ?>
                   <div class="p-4 flex justify-between items-start gap-4">
-                    <div class="space-y-1">
+                    <div class="space-y-1.5 flex-1">
                       <div class="font-semibold text-sm text-gray-900">
                         <?= e_html($zd['recipient_name'] ?? ($zd['mustahik_name'] ?? '-')) ?>
                         <span class="rounded-full bg-emerald-50 text-emerald-700 px-2 py-0.5 text-[10px] font-bold uppercase ml-1"><?= e_html($zd['asnaf_category'] ?? '-') ?></span>
                       </div>
                       <div class="text-xs text-gray-500"><?= format_rupiah($zd['amount'] ?? 0) ?> • <?= e_html($zd['distributed_at'] ?? '-') ?> • Petugas: <?= e_html($zd['officer_name'] ?? '-') ?></div>
-                      <?php if (!empty($zd['documentation_url'])): ?>
-                        <a href="<?= e_html(PUBLIC_STORAGE_URL . $zd['documentation_url']) ?>" target="_blank" class="inline-block text-xs text-emerald-700 font-semibold underline">Lihat Foto Bukti</a>
+                      <?php if (!empty($zd['notes'])): ?>
+                        <div class="text-xs text-gray-600"><?= e_html($zd['notes']) ?></div>
                       <?php endif; ?>
+                      <?php if (!empty($zd['documentation_url'])): ?>
+                        <?php $admZDocUrl = storage_url($zd['documentation_url']); ?>
+                        <a href="<?= e_html($admZDocUrl) ?>" target="_blank" class="inline-block pt-1">
+                          <img src="<?= e_html($admZDocUrl) ?>" alt="Bukti Penyaluran Zakat" class="w-40 h-28 object-cover rounded-lg border border-gray-200 hover:ring-2 hover:ring-emerald-400 transition" />
+                        </a>
+                      <?php else: ?>
+                        <div class="text-[11px] text-amber-700 italic">Belum ada foto bukti penyaluran.</div>
+                      <?php endif; ?>
+                      <form method="POST" enctype="multipart/form-data" class="flex flex-wrap items-center gap-2 pt-1">
+                        <input type="hidden" name="action" value="upload_zakat_dist_photo" />
+                        <input type="hidden" name="dist_id" value="<?= (int) $zd['id'] ?>" />
+                        <input type="file" name="proof_image" accept="image/*" required class="text-[11px] text-gray-500 w-48" />
+                        <button type="submit" class="rounded-lg bg-gray-800 hover:bg-gray-900 text-white px-2.5 py-1 text-[11px] font-semibold">
+                          <?= !empty($zd['documentation_url']) ? 'Ganti Foto Bukti' : 'Upload Foto Bukti' ?>
+                        </button>
+                      </form>
                     </div>
                     <form method="POST" onsubmit="return confirm('Hapus data penyaluran ini?')">
                       <input type="hidden" name="action" value="delete_zakat_distribution" />
@@ -2779,7 +2944,7 @@ if ($isAdmin) {
                         <?php if ($isSelf): ?>
                           <span class="text-xs text-gray-400">Dilindungi</span>
                         <?php else: ?>
-                          <form method="POST" onsubmit="return confirm('Hapus pengguna ini?')">
+                          <form method="POST" onsubmit="return confirm('Hapus akun pengguna ini beserta seluruh data aktivitasnya?')">
                             <input type="hidden" name="action" value="delete_user" />
                             <input type="hidden" name="user_id" value="<?= (int) ($u['id'] ?? 0) ?>" />
                             <button type="submit" class="text-xs font-semibold text-red-600 hover:text-red-700">Hapus</button>

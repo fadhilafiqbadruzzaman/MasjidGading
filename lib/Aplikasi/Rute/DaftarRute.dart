@@ -4,6 +4,8 @@ abstract class AppRoutes {
   static const String home = '/';
   static const String login = '/login';
   static const String register = '/register';
+  static const String completeProfile = '/complete-profile';
+  static const String linkGoogle = '/link-google';
   static const String announcements = '/announcements';
   static const String announcementDetail = '/announcements/detail';
   static const String events = '/events';

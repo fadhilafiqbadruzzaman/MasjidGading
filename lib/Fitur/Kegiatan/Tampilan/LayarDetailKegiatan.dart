@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../Aplikasi/Rute/DaftarRute.dart';
 import '../../../Inti/Jaringan/KlienApi.dart';
+import '../../../Inti/Konstanta/KonstantaApi.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatTanggal.dart';
+import '../../../Bersama/Komponen/InteraksiMikro.dart';
 import '../../../Bersama/Pengendali/PengendaliAutentikasi.dart';
 import '../Model/ModelKegiatan.dart';
 
@@ -23,11 +25,30 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   bool _isRegistering = false;
   int? _overrideActiveCount;
   bool _isUserRegistered = false;
+  EventModel? _freshEvent;
 
   @override
   void initState() {
     super.initState();
+    _freshEvent = widget.event;
     _isUserRegistered = widget.event?.isRegistered ?? false;
+    _refreshEventDetail();
+  }
+
+  Future<void> _refreshEventDetail() async {
+    final id = widget.event?.id ?? widget.eventId;
+    if (id == null || id <= 0) return;
+    try {
+      final res = await ApiClient().dio.get('/events/$id');
+      if (res.data['success'] == true && res.data['data'] is Map && mounted) {
+        final updated = EventModel.fromJson(Map<String, dynamic>.from(res.data['data'] as Map));
+        setState(() {
+          _freshEvent = updated;
+          _isUserRegistered = updated.isRegistered;
+          _overrideActiveCount = updated.activeRegistrationsCount;
+        });
+      }
+    } catch (_) {}
   }
 
   void _handleRegister(EventModel event) async {
@@ -87,6 +108,9 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
           if (resData is Map && resData['message'] != null) {
             errMsg = resData['message'].toString();
           }
+        }
+        if (errMsg.toLowerCase().contains('sudah terdaftar')) {
+          setState(() => _isUserRegistered = true);
         }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -206,7 +230,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final event = widget.event;
+    final event = _freshEvent ?? widget.event;
 
     if (event == null) {
       return Scaffold(
@@ -224,12 +248,15 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              event.title,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.primary,
+            SharedHero(
+              tag: 'evt_title_${event.id}',
+              child: Text(
+                event.title,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.primary,
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -336,6 +363,96 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             Text(
               event.description,
               style: const TextStyle(fontSize: 15, height: 1.6, color: AppTheme.textDark),
+            ),
+            Builder(
+              builder: (context) {
+                final beforeUrl = ApiConstants.resolveStorageUrl(event.beforeImagePath);
+                final afterUrl = ApiConstants.resolveStorageUrl(event.afterImagePath);
+                if (beforeUrl.isEmpty && afterUrl.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                Widget buildPhotoCard(String label, String url, Color badgeColor) {
+                  return Expanded(
+                    child: GestureDetector(
+                      onTap: () => showDialog(
+                        context: context,
+                        builder: (_) => Dialog(
+                          backgroundColor: Colors.black,
+                          insetPadding: const EdgeInsets.all(12),
+                          child: Stack(
+                            children: [
+                              InteractiveViewer(
+                                child: Image.network(url, fit: BoxFit.contain),
+                              ),
+                              Positioned(
+                                top: 8,
+                                right: 8,
+                                child: IconButton(
+                                  icon: const Icon(Icons.close, color: Colors.white),
+                                  onPressed: () => Navigator.pop(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: badgeColor.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeColor),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: AspectRatio(
+                              aspectRatio: 4 / 3,
+                              child: Image.network(
+                                url,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Container(
+                                  color: Colors.grey.shade200,
+                                  alignment: Alignment.center,
+                                  child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                return Padding(
+                  padding: const EdgeInsets.only(top: 24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Dokumentasi Before & After',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          if (beforeUrl.isNotEmpty) buildPhotoCard('Foto Before', beforeUrl, Colors.blueGrey),
+                          if (beforeUrl.isNotEmpty && afterUrl.isNotEmpty) const SizedBox(width: 12),
+                          if (afterUrl.isNotEmpty) buildPhotoCard('Foto After', afterUrl, AppTheme.primary),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 32),
             Obx(() {

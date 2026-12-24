@@ -5,6 +5,7 @@ import '../../../Aplikasi/Rute/DaftarRute.dart';
 import '../../../Inti/Jaringan/KlienApi.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatMataUang.dart';
+import '../../../Bersama/Komponen/InteraksiMikro.dart';
 import '../../../Bersama/Pengendali/PengendaliAutentikasi.dart';
 import '../../Pembayaran/Tampilan/LayarPembayaranMidtrans.dart';
 import '../Model/ModelKampanyeDonasi.dart';
@@ -79,7 +80,7 @@ class _DonateScreenState extends State<DonateScreen> {
           final snapToken = data['snap_token'];
 
           if (snapToken != null && snapToken.toString().isNotEmpty) {
-            await Navigator.push<String>(
+            final snapResult = await Navigator.push<String>(
               context,
               MaterialPageRoute(
                 builder: (_) => MidtransSnapScreen(
@@ -89,6 +90,30 @@ class _DonateScreenState extends State<DonateScreen> {
                 ),
               ),
             );
+
+            if (orderId.toString().isNotEmpty) {
+              try {
+                final syncRes = await ApiClient().dio.post('/donations/$orderId/sync-status');
+                final newSt = syncRes.data['data']?['payment_status']?.toString().toLowerCase();
+                if (mounted) {
+                  if (newSt == 'success' || newSt == 'paid') {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Alhamdulillah! Pembayaran donasi Anda telah terverifikasi.'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  } else if (snapResult == 'check_status' && newSt == 'pending') {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Pembayaran belum terkonfirmasi di Midtrans. Anda dapat melanjutkan atau membatalkannya di Riwayat Donasi.'),
+                        backgroundColor: Colors.orange,
+                      ),
+                    );
+                  }
+                }
+              } catch (_) {}
+            }
 
             if (mounted) {
               Get.toNamed(AppRoutes.myDonations);
@@ -167,9 +192,12 @@ class _DonateScreenState extends State<DonateScreen> {
                     children: [
                       const Text('Tujuan Donasi:', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
                       const SizedBox(height: 4),
-                      Text(
-                        campaign.title,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.primary),
+                      SharedHero(
+                        tag: 'camp_title_${campaign.id}',
+                        child: Text(
+                          campaign.title,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.primary),
+                        ),
                       ),
                     ],
                   ),

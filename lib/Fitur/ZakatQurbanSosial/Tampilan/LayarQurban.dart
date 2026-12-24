@@ -3,8 +3,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../Aplikasi/Rute/DaftarRute.dart';
 import '../../../Inti/Jaringan/KlienApi.dart';
+import '../../../Inti/Konstanta/KonstantaApi.dart';
 import '../../../Inti/Penyimpanan/LayananPenyimpananLokal.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatMataUang.dart';
@@ -66,6 +68,19 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
     } catch (_) {}
   }
 
+  static List<dynamic> _extractList(dynamic raw) {
+    if (raw is List) return raw;
+    if (raw is Map && raw['data'] is List) return raw['data'] as List;
+    return <dynamic>[];
+  }
+
+  static int _toInt(dynamic v, [int fallback = 0]) {
+    if (v == null) return fallback;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v.toString()) ?? fallback;
+  }
+
   Future<void> _loadAllQurbanData() async {
     try {
       final dio = ApiClient().dio;
@@ -76,26 +91,26 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
       ]);
 
       if (mounted) {
-        final pkgs = results[0].data['data'] as List? ?? [];
-        final anms = results[1].data['data'] as List? ?? [];
-        final dist = results[2].data['data']?['data'] as List? ?? results[2].data['data'] as List? ?? [];
+        final pkgs = _extractList(results[0].data['data']);
+        final anms = _extractList(results[1].data['data']);
+        final dist = _extractList(results[2].data['data']);
 
         final storage = await LocalStorageService.getInstance();
-        if (pkgs.isNotEmpty) await storage.saveData(LocalStorageService.keyQurbanPackages, pkgs);
-        if (anms.isNotEmpty) await storage.saveData(LocalStorageService.keyQurbanAnimals, anms);
-        if (dist.isNotEmpty) await storage.saveData(LocalStorageService.keyQurbanDistributions, dist);
+        await storage.saveData(LocalStorageService.keyQurbanPackages, pkgs);
+        await storage.saveData(LocalStorageService.keyQurbanAnimals, anms);
+        await storage.saveData(LocalStorageService.keyQurbanDistributions, dist);
 
         setState(() {
-          if (pkgs.isNotEmpty) _packages = pkgs;
-          if (anms.isNotEmpty) _animals = anms;
-          if (dist.isNotEmpty) _distributions = dist;
+          _packages = pkgs;
+          _animals = anms;
+          _distributions = dist;
           _isLoading = false;
           _isOfflineCached = false;
         });
       }
 
       if (AuthController.to.isAuthenticated) {
-        _fetchMyParticipations();
+        await _fetchMyParticipations();
       }
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
@@ -107,11 +122,8 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
     try {
       final res = await ApiClient().dio.get('/qurban/participants');
       if (mounted && res.data['success'] == true) {
-        final rawData = res.data['data'];
         setState(() {
-          _myParticipations = rawData is List
-              ? rawData
-              : (rawData?['data'] as List? ?? []);
+          _myParticipations = _extractList(res.data['data']);
           _isLoadingMyPart = false;
         });
       }
@@ -148,7 +160,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
     final phoneCtrl = TextEditingController(text: authCtrl.user.value?.phone ?? '');
     final addressCtrl = TextEditingController(text: authCtrl.user.value?.address ?? '');
     int shares = 1;
-    final remaining = (pkg['remaining_quota'] ?? pkg['shares_remaining'] ?? 1) as int;
+    final remaining = _toInt(pkg['remaining_quota'] ?? pkg['shares_remaining'], 1);
     final maxShares = pkg['animal_type'] == 'sapi' ? (remaining > 7 ? 7 : remaining) : 1;
 
     showDialog(
@@ -334,9 +346,9 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
           controller: _tabController,
           isScrollable: true,
           labelColor: Colors.white,
-          unselectedLabelColor: Colors.white.withValues(alpha: 0.75),
-          indicatorColor: const Color(0xFFFBBF24),
-          indicatorWeight: 4.0,
+          unselectedLabelColor: Colors.white.withValues(alpha: 0.72),
+          indicatorColor: Colors.white,
+          indicatorWeight: 3.5,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
           unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
           tabs: const [
@@ -388,17 +400,29 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
   // ─── TAB 1: PAKET QURBAN ───────────────────────────────────────────
   Widget _buildPackagesTab() {
     if (_packages.isEmpty) {
-      return const Center(child: Text('Belum ada paket qurban yang aktif.'));
+      return TactileRefreshIndicator(
+        onRefresh: _loadAllQurbanData,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            SizedBox(height: 160),
+            Center(child: Text('Belum ada paket qurban yang aktif.')),
+          ],
+        ),
+      );
     }
 
-    return ListView.builder(
+    return TactileRefreshIndicator(
+      onRefresh: _loadAllQurbanData,
+      child: ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       itemCount: _packages.length,
       itemBuilder: (ctx, idx) {
         final pkg = _packages[idx];
-        final remaining = (pkg['remaining_quota'] ?? pkg['shares_remaining'] ?? 0) as int;
-        final quota = (pkg['quota'] ?? pkg['quota_shares'] ?? 1) as int;
-        final taken = (pkg['taken_shares'] ?? pkg['shares_taken'] ?? 0) as int;
+        final remaining = _toInt(pkg['remaining_quota'] ?? pkg['shares_remaining'], 0);
+        final quota = _toInt(pkg['quota'] ?? pkg['quota_shares'], 1);
+        final taken = _toInt(pkg['taken_shares'] ?? pkg['shares_taken'], 0);
         final progress = taken / (quota > 0 ? quota : 1);
 
         return StaggeredSlideFade(
@@ -434,7 +458,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                               border: Border.all(color: Colors.green.shade300),
                             ),
                             child: Text(
-                              'Sisa $remaining Kuota',
+                              'Sisa Kuota: $remaining/$quota',
                               style: TextStyle(
                                 color: Colors.green.shade800,
                                 fontWeight: FontWeight.bold,
@@ -493,21 +517,35 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
           ),
         );
       },
+      ),
     );
   }
 
   // ─── TAB 2: FISIK HEWAN ───────────────────────────────────────────
   Widget _buildAnimalsTab() {
     if (_animals.isEmpty) {
-      return const Center(child: Text('Belum ada data hewan qurban fisik.'));
+      return TactileRefreshIndicator(
+        onRefresh: _loadAllQurbanData,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            SizedBox(height: 160),
+            Center(child: Text('Belum ada data hewan qurban fisik.')),
+          ],
+        ),
+      );
     }
 
-    return ListView.builder(
+    return TactileRefreshIndicator(
+      onRefresh: _loadAllQurbanData,
+      child: ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       itemCount: _animals.length,
       itemBuilder: (ctx, idx) {
         final a = _animals[idx];
-        final isHealthy = a['health_status'] == 'healthy';
+        final hSt = (a['health_status'] ?? '').toString().toLowerCase();
+        final isHealthy = hSt == 'sehat' || hSt == 'healthy';
         return StaggeredSlideFade(
           index: idx,
           child: Padding(
@@ -532,7 +570,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                           ),
                           const SizedBox(width: 8),
                           Text(
-                            'Tag: ${a['identification_number']}',
+                            'Tag: ${a['tag_number'] ?? a['identification_number'] ?? '-'}',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                           ),
                         ],
@@ -555,8 +593,14 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Text('Jenis: ${a['animal_type'].toString().toUpperCase()} • Bobot Hidup: ${a['weight_kg']} Kg',
+                  Text(
+                    'Jenis: ${a['animal_type'].toString().toUpperCase()} • Bobot: ${a['weight_kg'] ?? 0} kg',
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Tersalurkan: ${((a['distributed_kg'] as num?) ?? 0).toStringAsFixed(1)} kg • Sisa Daging: ${((a['remaining_kg'] as num?) ?? (((a['weight_kg'] as num?) ?? 0) - ((a['distributed_kg'] as num?) ?? 0)).clamp(0, double.infinity)).toStringAsFixed(1)} kg',
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFB45309)),
                   ),
                   if (a['notes'] != null && a['notes'].toString().isNotEmpty) ...[
                     const SizedBox(height: 4),
@@ -564,7 +608,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                   ],
                   const SizedBox(height: 8),
                   Text(
-                    'Status: ${a['status'] == 'slaughtered' ? 'Sudah Disembelih' : (a['status'] == 'distributed' ? 'Daging Disalurkan' : 'Tersedia di Kandang BGC')}',
+                    'Status: ${(a['status'] == 'slaughtered' || a['status'] == 'disembelih') ? 'Sudah Disembelih' : ((a['status'] == 'distributed' || a['status'] == 'disalurkan') ? 'Daging Disalurkan' : 'Tersedia di Kandang BGC')}',
                     style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold, fontSize: 12),
                   ),
                 ],
@@ -573,16 +617,29 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
           ),
         );
       },
+      ),
     );
   }
 
   // ─── TAB 3: DISTRIBUSI DAGING ─────────────────────────────────────
   Widget _buildDistributionsTab() {
     if (_distributions.isEmpty) {
-      return const Center(child: Text('Belum ada riwayat distribusi daging qurban.'));
+      return TactileRefreshIndicator(
+        onRefresh: _loadAllQurbanData,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            SizedBox(height: 160),
+            Center(child: Text('Belum ada riwayat distribusi daging qurban.')),
+          ],
+        ),
+      );
     }
 
-    return ListView.builder(
+    return TactileRefreshIndicator(
+      onRefresh: _loadAllQurbanData,
+      child: ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       itemCount: _distributions.length,
       itemBuilder: (ctx, idx) {
@@ -636,6 +693,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
           ),
         );
       },
+      ),
     );
   }
 
@@ -705,7 +763,10 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
       );
     }
 
-    return ListView.builder(
+    return TactileRefreshIndicator(
+      onRefresh: _loadAllQurbanData,
+      child: ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       itemCount: _myParticipations.length,
       itemBuilder: (ctx, idx) {
@@ -713,7 +774,10 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
         final statusVal = (p['payment_status'] ?? p['status'] ?? 'pending').toString().toLowerCase();
         final isPaid = statusVal == 'paid' || statusVal == 'completed' || statusVal == 'success';
         final isPending = statusVal == 'pending';
-        final snapToken = p['snap_token']?.toString() ?? '';
+        final isCancelled = statusVal == 'cancelled' || statusVal == 'cancel' || statusVal == 'expired' || statusVal == 'expire';
+        final snapToken = p['snap_token']?.toString() ??
+            RegExp(r'/vtweb/([A-Za-z0-9\-]+)').firstMatch(p['payment_url']?.toString() ?? '')?.group(1) ??
+            '';
 
         return StaggeredSlideFade(
           index: idx,
@@ -734,15 +798,25 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: isPaid ? Colors.green.shade100 : Colors.amber.shade100,
+                          color: isPaid
+                              ? Colors.green.shade100
+                              : (isCancelled ? Colors.red.shade100 : Colors.amber.shade100),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
-                          isPaid ? 'LUNAS (TERDAFTAR)' : (isPending ? 'MENUNGGU BAYAR' : statusVal.toUpperCase()),
+                          isPaid
+                              ? 'LUNAS (TERDAFTAR)'
+                              : (isPending
+                                  ? 'MENUNGGU BAYAR'
+                                  : (statusVal == 'cancelled' || statusVal == 'cancel'
+                                      ? 'DIBATALKAN'
+                                      : statusVal.toUpperCase())),
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
-                            color: isPaid ? Colors.green.shade900 : Colors.amber.shade900,
+                            color: isPaid
+                                ? Colors.green.shade900
+                                : (isCancelled ? Colors.red.shade900 : Colors.amber.shade900),
                           ),
                         ),
                       ),
@@ -755,6 +829,48 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                     '${CurrencyFormatter.format(p['total_amount'])} (${p['shares_count']} Bagian)',
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.primary),
                   ),
+                  const SizedBox(height: 8),
+                  Builder(
+                    builder: (_) {
+                      final tag = (p['animal_tag_number'] ?? '').toString().trim();
+                      final aType = (p['animal_type'] ?? '').toString().trim().toLowerCase();
+                      final assigned = tag.isNotEmpty;
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: assigned ? const Color(0xFFECFDF5) : const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          assigned
+                              ? 'Hewan: $tag${aType.isNotEmpty ? ' ($aType • ditetapkan panitia)' : ' (ditetapkan panitia)'}'
+                              : 'Hewan: Menunggu penetapan panitia',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: assigned ? const Color(0xFF047857) : const Color(0xFFB45309),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  if (isPaid && (p['order_id'] ?? '').toString().isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                        label: const Text('Download Invoice (PDF)', style: TextStyle(fontSize: 12)),
+                        onPressed: () async {
+                          final uri = Uri.parse('${ApiConstants.baseUrl}/qurban/${p['order_id']}/invoice');
+                          final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          if (!ok) {
+                            await launchUrl(uri, mode: LaunchMode.platformDefault);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                   if (isPending) ...[
                     const SizedBox(height: 10),
                     Wrap(
@@ -788,6 +904,58 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
                             _fetchMyParticipations();
                           },
                         ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+                          icon: const Icon(Icons.cancel_outlined, size: 16),
+                          label: const Text('Batalkan'),
+                          onPressed: () async {
+                            final orderId = p['order_id']?.toString() ?? '';
+                            if (orderId.isEmpty) return;
+                            final okCancel = await showDialog<bool>(
+                              context: context,
+                              builder: (dCtx) => AlertDialog(
+                                title: const Text('Batalkan Qurban?'),
+                                content: Text('Pendaftaran $orderId akan diubah menjadi Dibatalkan.'),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Kembali')),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                    onPressed: () => Navigator.pop(dCtx, true),
+                                    child: const Text('Batalkan'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (okCancel != true) return;
+                            try {
+                              await ApiClient().dio.post('/qurban/$orderId/cancel');
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Pendaftaran qurban dibatalkan.'), backgroundColor: Colors.grey),
+                                );
+                              }
+                              _fetchMyParticipations();
+                            } on DioException catch (e) {
+                              final serverMsg = (e.response?.data is Map)
+                                  ? (e.response?.data['detail'] ?? e.response?.data['message'])?.toString()
+                                  : null;
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(serverMsg ?? 'Gagal membatalkan pendaftaran (${e.response?.statusCode ?? 'koneksi'}).'),
+                                    backgroundColor: Colors.red,
+                                  ),
+                                );
+                              }
+                            } catch (_) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Gagal membatalkan pendaftaran.'), backgroundColor: Colors.red),
+                                );
+                              }
+                            }
+                          },
+                        ),
                       ],
                     ),
                   ],
@@ -797,6 +965,7 @@ class _QurbanScreenState extends State<QurbanScreen> with SingleTickerProviderSt
           ),
         );
       },
+      ),
     );
   }
 }

@@ -1,5 +1,11 @@
 <?php
 if (session_status() === PHP_SESSION_NONE) {
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
     session_start();
 }
 
@@ -160,6 +166,36 @@ function api_upload_multipart(string $path, array $fields, array $files = [], ?s
 function format_rupiah($amount): string
 {
     return 'Rp ' . number_format((float) $amount, 0, ',', '.');
+}
+
+function storage_url(?string $path): string
+{
+    $p = trim((string) ($path ?? ''));
+    if ($p === '') {
+        return '';
+    }
+    if (preg_match('#^(https?://|data:)#i', $p)) {
+        return $p;
+    }
+    if (strpos($p, '/storage/') === 0) {
+        return $p;
+    }
+    return '/' . ltrim($p, '/');
+}
+
+function php_upload_error_message(?array $file, string $label = 'Foto'): ?string
+{
+    if (!$file || !isset($file['error'])) {
+        return null;
+    }
+    $err = (int) $file['error'];
+    if ($err === UPLOAD_ERR_OK || $err === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        return "{$label} gagal diunggah: ukuran file terlalu besar (maksimal 15 MB).";
+    }
+    return "{$label} gagal diunggah (kode error {$err}). Silakan pilih gambar lain.";
 }
 
 function e_html($value): string

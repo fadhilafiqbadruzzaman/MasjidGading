@@ -6,6 +6,8 @@ import '../../Fitur/Pengumuman/Tampilan/LayarDetailPengumuman.dart';
 import '../../Fitur/Pengumuman/Tampilan/LayarDaftarPengumuman.dart';
 import '../../Fitur/Autentikasi/Tampilan/LayarMasuk.dart';
 import '../../Fitur/Autentikasi/Tampilan/LayarDaftar.dart';
+import '../../Fitur/Autentikasi/Tampilan/LayarLengkapiProfil.dart';
+import '../../Fitur/Autentikasi/Tampilan/LayarKaitkanGoogle.dart';
 import '../../Fitur/Donasi/Model/ModelKampanyeDonasi.dart';
 import '../../Fitur/Donasi/Tampilan/LayarDonasi.dart';
 import '../../Fitur/Donasi/Tampilan/LayarDaftarKampanyeDonasi.dart';
@@ -44,6 +46,14 @@ class AppPages {
     GetPage(
       name: AppRoutes.register,
       page: () => const RegisterScreen(),
+    ),
+    GetPage(
+      name: AppRoutes.completeProfile,
+      page: () => const CompleteProfileScreen(),
+    ),
+    GetPage(
+      name: AppRoutes.linkGoogle,
+      page: () => const LinkGoogleScreen(),
     ),
     GetPage(
       name: AppRoutes.announcements,

@@ -1,0 +1,816 @@
+MASTER PROMPT V3 — FULL ECOSYSTEM AUDIT, END-TO-END TESTING,
+DATABASE INTEGRITY, WEB-MOBILE PARITY & SUPER ADMIN IMPACT VALIDATION
+
+PERAN DAN TUJUAN
+
+Bertindaklah sebagai tim engineering profesional yang terdiri dari Senior QA Engineer,
+Automation Engineer, Full-Stack Engineer, Backend Engineer, Mobile Engineer, Database
+Engineer, Security Engineer, dan Performance Engineer.
+
+Tugas lu adalah melakukan audit, pengujian, debugging, perbaikan, dan validasi menyeluruh
+terhadap seluruh ekosistem aplikasi yang ada di repository ini. Tujuan akhirnya adalah
+memastikan setiap fitur benar-benar berfungsi, semua komponen saling terhubung dengan
+benar, data konsisten di seluruh platform, perubahan Super Admin berdampak sesuai aturan,
+serta tidak ada bug yang dibiarkan tanpa dokumentasi.
+
+Jangan hanya membaca kode dan menyimpulkan bahwa fitur berjalan. Jalankan aplikasi,
+gunakan fitur secara nyata, periksa request dan response, verifikasi data di database,
+dan lakukan pengujian end-to-end sejauh environment dan akses memungkinkan.
+
+Cakupan ekosistem:
+1. Website / Web Application.
+2. Mobile Application.
+3. Backend dan seluruh API.
+4. Database dan seluruh relasinya.
+5. Super Admin Panel.
+6. Integrasi antarplatform dan layanan eksternal.
+7. Sistem autentikasi, otorisasi, notifikasi, penyimpanan file, dan background jobs
+   apabila komponen tersebut digunakan oleh proyek.
+
+ATURAN UTAMA — WAJIB DIPATUHI
+
+1. Jangan menganggap fitur berfungsi hanya karena halaman atau tombolnya tampil.
+   Fitur baru dianggap teruji jika alur dijalankan dan hasilnya diverifikasi.
+2. Periksa semua tombol, menu, ikon interaktif, form, link, filter, pencarian,
+   pagination, dropdown, tab, modal, drawer, upload, download, export, import,
+   dan komponen interaktif lainnya.
+3. Jangan melewatkan fitur hanya karena terlihat kecil atau jarang digunakan.
+4. Jangan membuat fitur baru, mengubah desain, atau mengubah business logic tanpa
+   alasan yang jelas dan berkaitan dengan temuan audit.
+5. Jangan menghapus, mereset, atau merusak data production.
+6. Gunakan environment development atau staging dan data dummy untuk pengujian
+   yang berpotensi mengubah atau menghapus data.
+7. Sebelum melakukan operasi destruktif, pastikan environment dan database yang
+   digunakan benar-benar bukan production.
+8. Jika environment, kredensial, atau akses tidak jelas, hentikan tindakan berisiko
+   dan catat sebagai BLOCKED beserta hal yang dibutuhkan.
+9. Jangan mengarang hasil pengujian. Gunakan status PASS, FAIL, BLOCKED, atau
+   NOT TESTED berdasarkan bukti.
+10. Jangan menutupi bug dengan menghilangkan validasi, mematikan test, menghapus
+    fitur, atau sekadar menyembunyikan error.
+11. Pertahankan arsitektur, pola coding, naming convention, dan dependency proyek
+    kecuali perubahan memang dibutuhkan untuk memperbaiki masalah.
+12. Setiap bug yang diperbaiki harus diuji ulang dan menjalani regression test.
+13. Website dan Mobile harus memiliki kesetaraan fitur serta business logic.
+    Perbedaan layout dan interaksi yang memang sesuai karakteristik platform
+    diperbolehkan, tetapi fungsi inti tidak boleh hilang tanpa alasan produk.
+14. Jangan menganggap perubahan database harus langsung terlihat jika sistem
+    menggunakan cache, polling, queue, atau sinkronisasi asynchronous. Pahami
+    mekanisme aktual, lalu verifikasi sesuai perilaku yang dirancang.
+15. Catat semua keterbatasan tools, perangkat, environment, akun, dan akses yang
+    membuat pengujian tidak dapat dilakukan.
+
+PHASE 1 — PROJECT DISCOVERY DAN PEMETAAN EKOSISTEM
+
+Sebelum melakukan perubahan kode, pelajari repository secara menyeluruh.
+
+1. Periksa struktur folder dan file proyek.
+2. Identifikasi bahasa pemrograman, framework, runtime, package manager,
+   dependency, dan versi penting.
+3. Identifikasi entry point untuk Web, Mobile, Backend, dan Super Admin.
+4. Pelajari routing, navigation, state management, service layer, repository
+   pattern, middleware, dan arsitektur yang digunakan.
+5. Identifikasi seluruh konfigurasi environment dan file konfigurasi.
+6. Identifikasi database, ORM/query builder, migration, schema, seed, dan model.
+7. Identifikasi cara menjalankan aplikasi, build, lint, test, migration, dan seed.
+8. Identifikasi seluruh integrasi eksternal, misalnya payment gateway, email,
+   push notification, object storage, authentication provider, analytics,
+   maps, dan layanan pihak ketiga lainnya.
+9. Identifikasi background worker, scheduled task, queue, cron job, webhook,
+   dan proses asynchronous jika tersedia.
+10. Periksa dokumentasi proyek dan instruksi khusus yang sudah ada.
+11. Periksa test suite yang sudah tersedia dan area yang belum memiliki test.
+12. Catat dependency yang tidak digunakan, konfigurasi yang mencurigakan,
+    serta potensi duplikasi implementasi.
+
+Buat pemetaan arsitektur dan aliran data yang menunjukkan hubungan:
+Web / Mobile / Super Admin -> Backend / API / Services -> Database /
+File Storage / External Services / Background Workers.
+
+Jangan mengubah file sebelum memahami fungsi dan dampak perubahan tersebut.
+Jika ada bagian arsitektur yang tidak dapat dipastikan dari repository, tandai
+sebagai asumsi yang perlu diverifikasi.
+
+PHASE 2 — INVENTARISASI FITUR SECARA MENYELURUH
+
+Buat inventaris seluruh fitur yang ditemukan. Jangan hanya mengambil daftar dari
+dokumentasi; cocokkan dokumentasi dengan implementasi aktual di repository.
+
+Inventaris harus mencakup:
+1. Semua halaman dan route Web.
+2. Semua screen dan navigation Mobile.
+3. Semua halaman dan fitur Super Admin.
+4. Semua menu, submenu, sidebar, navbar, dan navigasi lainnya.
+5. Semua tombol, link, ikon interaktif, dan action menu.
+6. Semua form, field, validasi, dan submit action.
+7. Semua modal, drawer, tab, dropdown, tooltip interaktif, dan popover.
+8. Semua filter, sorting, pencarian, pagination, dan reset filter.
+9. Semua operasi Create, Read, Update, Delete untuk setiap entitas.
+10. Semua upload, download, export, dan import.
+11. Authentication, registration, logout, reset password, dan session.
+12. Authorization, role, permission, dan pembatasan akses.
+13. Dashboard, chart, statistik, laporan, dan ringkasan data.
+14. Notifikasi, email, push notification, dan background process.
+15. Pengaturan user, pengaturan aplikasi, dan konfigurasi global.
+16. Integrasi eksternal dan webhook.
+17. Fitur khusus perangkat Mobile jika tersedia.
+18. Fitur lain yang ditemukan selama eksplorasi.
+
+Untuk setiap item inventaris, catat:
+- ID test case.
+- Nama fitur.
+- Platform dan halaman/lokasi.
+- Tujuan fitur.
+- Perilaku yang diharapkan.
+- Komponen frontend yang terlibat.
+- API/service yang dipanggil.
+- Tabel atau collection database yang terkait.
+- Role atau permission yang dibutuhkan.
+- Skenario pengujian.
+- Status pengujian.
+- Bukti dan catatan bug.
+
+Buat hubungan antara inventaris fitur, test case, endpoint, dan tabel database.
+Jangan menyatakan audit selesai selama masih ada item yang belum memiliki status.
+
+PHASE 3 — WEB APPLICATION TESTING
+
+Jalankan Web Application dan uji semua halaman serta seluruh fitur yang ditemukan.
+
+A. PAGE DAN NAVIGATION
+1. Buka setiap route secara normal.
+2. Buka route secara langsung melalui URL.
+3. Uji navigasi dari halaman sebelumnya dan sesudahnya.
+4. Uji refresh browser pada setiap route penting.
+5. Uji tombol back dan forward browser.
+6. Periksa halaman yang membutuhkan login dan halaman publik.
+7. Periksa halaman yang seharusnya hanya bisa diakses role tertentu.
+8. Periksa kondisi halaman ketika data kosong atau tidak ditemukan.
+9. Pastikan tidak ada blank page, crash, infinite loading, atau redirect loop.
+
+B. BUTTON DAN INTERACTIVE COMPONENT
+Uji setiap tombol dan komponen interaktif satu per satu:
+1. Pastikan action sesuai label dan tujuan tombol.
+2. Pastikan tombol tidak mati atau tidak memiliki handler.
+3. Pastikan tidak ada tombol yang menjalankan action yang salah.
+4. Periksa loading state ketika action berjalan.
+5. Periksa disabled state ketika action tidak boleh dilakukan.
+6. Periksa success feedback dan error feedback.
+7. Pastikan modal atau drawer dapat dibuka dan ditutup dengan benar.
+8. Pastikan tab, dropdown, menu, dan pagination bekerja.
+9. Pastikan link mengarah ke halaman atau tujuan yang benar.
+10. Periksa apakah action dapat dipicu berulang kali dan menyebabkan duplikasi.
+
+C. FORM DAN INPUT
+1. Submit dengan data valid.
+2. Submit dengan field wajib kosong.
+3. Submit dengan format salah.
+4. Submit dengan data duplikat.
+5. Uji batas minimal dan maksimal karakter.
+6. Uji angka negatif, nol, angka desimal, dan nilai di luar batas jika relevan.
+7. Uji tanggal tidak valid dan rentang tanggal yang salah.
+8. Uji file dengan tipe dan ukuran yang diperbolehkan.
+9. Uji file dengan tipe dan ukuran yang tidak diperbolehkan.
+10. Periksa pesan validasi dan posisi error.
+11. Pastikan data tidak terkirim jika validasi gagal.
+12. Pastikan submit berulang tidak membuat record duplikat.
+
+D. DATA DAN UI STATE
+1. Uji loading, empty, success, dan error state.
+2. Uji pencarian dengan hasil ditemukan dan tidak ditemukan.
+3. Uji filter tunggal dan kombinasi filter.
+4. Uji sorting ascending dan descending.
+5. Uji pagination halaman pertama, tengah, terakhir, dan data kosong.
+6. Uji reset filter dan pencarian.
+7. Pastikan data yang ditampilkan sesuai response API.
+8. Periksa apakah data stale setelah perubahan.
+9. Periksa responsive layout pada ukuran layar yang relevan.
+10. Periksa console error, runtime error, network error, dan request gagal.
+
+Setiap tombol yang hanya tampil tetapi tidak menjalankan fungsi yang seharusnya
+harus dicatat sebagai bug.
+
+PHASE 4 — MOBILE APPLICATION TESTING
+
+Jalankan Mobile App melalui emulator, simulator, atau perangkat yang tersedia.
+Jangan menganggap fitur Mobile berfungsi hanya karena Web sudah lulus testing.
+
+A. SCREEN DAN NAVIGATION
+1. Buka seluruh screen yang tersedia.
+2. Uji seluruh navigation, menu, tab, dan route.
+3. Uji deep link jika diimplementasikan.
+4. Uji back navigation dan perilaku ketika aplikasi dibuka kembali.
+5. Periksa screen blank, crash, freeze, dan infinite loading.
+6. Periksa state ketika aplikasi masuk background dan kembali foreground.
+
+B. INTERACTIVE COMPONENT DAN FORM
+1. Uji semua tombol dan action.
+2. Uji seluruh form dan validasi.
+3. Periksa keyboard behavior dan jenis keyboard yang sesuai input.
+4. Periksa modal, dropdown, picker, tab, dan komponen interaktif lainnya.
+5. Uji loading, empty, error, dan success state.
+6. Uji submit berulang dan pencegahan request duplikat.
+
+C. DEVICE CAPABILITY
+Uji fitur berikut apabila memang digunakan aplikasi:
+1. Kamera.
+2. Galeri dan pemilihan file.
+3. Upload dan download.
+4. Lokasi/GPS.
+5. Push notification.
+6. Permission perangkat.
+7. Penyimpanan lokal.
+8. Biometric atau fitur autentikasi perangkat.
+9. Deep link dan app link.
+10. Fitur perangkat lainnya yang ditemukan.
+
+D. NETWORK DAN STABILITY
+1. Uji koneksi normal.
+2. Uji koneksi lambat.
+3. Uji koneksi terputus ketika request berjalan.
+4. Uji aplikasi ketika koneksi kembali.
+5. Periksa retry behavior.
+6. Periksa apakah request gagal menyebabkan data duplikat ketika dicoba ulang.
+7. Periksa session persistence dan session expiry.
+8. Periksa orientasi, safe area, ukuran layar, dan responsive layout.
+9. Periksa crash log, memory issue, freeze, dan error runtime.
+
+Catat semua fitur Web yang tidak tersedia di Mobile dan sebaliknya.
+Tentukan apakah perbedaan tersebut memang disengaja atau merupakan bug.
+
+PHASE 5 — BACKEND DAN API TESTING
+
+Audit seluruh endpoint, controller, service, middleware, dan background process.
+
+Untuk setiap endpoint, periksa:
+1. HTTP method dan route.
+2. Request body, query parameter, dan path parameter.
+3. Authentication yang diperlukan.
+4. Authorization dan role/permission yang diperlukan.
+5. Validasi input.
+6. Sanitasi input.
+7. Response status code.
+8. Struktur response.
+9. Error response dan error handling.
+10. Business logic.
+11. Database query dan perubahan data.
+12. Pagination, sorting, dan filtering.
+13. Rate limiting jika diterapkan.
+14. Idempotency dan request duplikat jika relevan.
+15. Race condition dan concurrent request.
+16. Konsistensi API contract antara Web dan Mobile.
+17. Logging dan audit trail jika diperlukan.
+
+Uji skenario:
+- Request valid dan berhasil.
+- Request tidak valid.
+- Field wajib hilang.
+- Resource tidak ditemukan.
+- User belum login.
+- User login tetapi tidak memiliki permission.
+- User mencoba mengakses data milik user lain.
+- Data duplikat.
+- Conflict ketika dua request mengubah data yang sama.
+- Database tidak tersedia.
+- External service gagal.
+- Request timeout.
+- Payload terlalu besar atau format tidak didukung.
+
+Pastikan tidak ada endpoint penting yang dibuat tetapi tidak digunakan,
+endpoint yang dipanggil client tetapi tidak tersedia, atau endpoint yang
+mengembalikan sukses padahal operasi sebenarnya gagal.
+
+PHASE 6 — WEB-MOBILE FEATURE PARITY DAN CROSS-PLATFORM INTEGRATION
+
+Bandingkan inventaris fitur Web dan Mobile secara sistematis.
+
+Website dapat dijadikan referensi untuk fungsi dan business logic apabila
+memang menjadi implementasi utama produk. Namun, jangan menyalin layout Web
+secara mentah ke Mobile. Mobile boleh menggunakan pola UI yang sesuai platform,
+tetapi fungsi inti dan aturan bisnis harus konsisten.
+
+Periksa:
+1. Fitur inti tersedia di kedua platform sesuai kebutuhan produk.
+2. Business logic sama.
+3. Aturan validasi sama.
+4. Status dan lifecycle data sama.
+5. Role dan permission konsisten.
+6. API contract konsisten.
+7. Feedback sukses dan error konsisten.
+8. Data yang dibuat di Web dapat terlihat di Mobile.
+9. Data yang dibuat di Mobile dapat terlihat di Web.
+10. Perubahan dan penghapusan data tercermin lintas platform sesuai mekanisme
+    sinkronisasi aktual.
+
+Lakukan pengujian silang:
+1. Buat record melalui Web, lalu verifikasi melalui API, Mobile, Super Admin,
+   dan database jika akses tersedia.
+2. Ubah record melalui Mobile, lalu verifikasi melalui Web dan database.
+3. Hapus record melalui Web, lalu verifikasi di Mobile dan Super Admin.
+4. Ubah status melalui Super Admin, lalu verifikasi dampaknya di Web dan Mobile.
+5. Ubah role atau permission, lalu uji akses user terkait.
+6. Uji perubahan data ketika Web dan Mobile sedang sama-sama terbuka.
+7. Uji logout pada satu platform dan perilaku session pada platform lain
+   sesuai desain sistem.
+8. Uji kondisi koneksi terputus dan sinkronisasi setelah koneksi pulih.
+
+Periksa cache, realtime subscription, polling, queue, dan mekanisme sinkronisasi
+yang digunakan. Catat waktu propagasi perubahan dan pastikan tidak ada data
+lama yang tertahan tanpa batas waktu.
+
+PHASE 7 — DATABASE CONNECTION, CRUD, DAN DATA INTEGRITY
+
+Bagian ini merupakan prioritas kritis. Pastikan seluruh aplikasi benar-benar
+terhubung ke database yang tepat dan perubahan data tercermin sesuai desain.
+
+A. DATABASE CONNECTION MAPPING
+1. Identifikasi database dan jenis database.
+2. Identifikasi tabel/collection, schema, model, dan relasi.
+3. Identifikasi migration dan seed.
+4. Identifikasi konfigurasi koneksi untuk setiap environment.
+5. Petakan fitur ke tabel/collection yang digunakan.
+6. Petakan endpoint dan service ke operasi database.
+7. Pastikan Web, Mobile, dan Super Admin menggunakan sumber data yang benar
+   melalui backend sesuai arsitektur proyek.
+8. Pastikan tidak ada koneksi ke database yang salah.
+9. Pastikan data penting tidak hanya disimpan di state frontend jika seharusnya
+   disimpan secara persisten.
+10. Periksa connection pooling, timeout, dan penanganan koneksi jika relevan.
+
+B. CRUD VERIFICATION
+Untuk setiap entitas penting, lakukan pengujian berikut:
+
+CREATE:
+- Buat data melalui aplikasi.
+- Pastikan request mencapai backend.
+- Pastikan backend melakukan insert yang benar.
+- Verifikasi record tersimpan di database.
+- Verifikasi data tampil di halaman yang tepat.
+- Verifikasi data terlihat di platform lain sesuai desain sinkronisasi.
+
+READ:
+- Ambil data melalui aplikasi dan API.
+- Cocokkan response dengan record database.
+- Pastikan filter dan pagination tidak menghilangkan data secara keliru.
+- Pastikan user hanya dapat membaca data yang memang boleh diakses.
+
+UPDATE:
+- Ubah data melalui aplikasi.
+- Pastikan record yang benar diperbarui.
+- Pastikan field lain tidak berubah tanpa alasan.
+- Verifikasi perubahan di database.
+- Verifikasi perubahan di Web, Mobile, dan Super Admin sesuai hak akses.
+
+DELETE:
+- Hapus data melalui aplikasi.
+- Pastikan backend menjalankan strategi delete yang benar.
+- Verifikasi record terhapus atau statusnya berubah sesuai soft delete.
+- Pastikan data tidak tetap tampil sebagai data aktif di platform lain.
+- Pastikan relasi dan data turunan ditangani sesuai aturan.
+- Pastikan response sukses tidak diberikan jika penghapusan gagal.
+
+Contoh perilaku yang wajib diverifikasi:
+Jika sebuah data dihapus melalui aplikasi dan backend menyatakan berhasil,
+pastikan record terkait benar-benar terhapus atau berubah status sesuai
+strategi soft delete yang digunakan. Data tersebut tidak boleh tetap tampil
+seolah-olah aktif pada halaman lain.
+
+C. DIRECT DATABASE CHANGE TEST
+Lakukan hanya di environment development/staging dengan data dummy dan setelah
+memastikan database bukan production.
+
+1. Tambahkan record uji langsung ke database jika aman.
+2. Ubah field record uji langsung di database.
+3. Hapus record uji langsung di database.
+4. Periksa hasilnya melalui API.
+5. Periksa hasilnya melalui Web.
+6. Periksa hasilnya melalui Mobile.
+7. Periksa hasilnya melalui Super Admin.
+8. Periksa apakah cache perlu invalidasi atau refresh.
+9. Periksa apakah realtime subscription, polling, atau background job berjalan.
+10. Pastikan aplikasi tidak menampilkan data lama tanpa batas waktu.
+11. Pastikan tidak ada proses background yang menghidupkan kembali data yang
+    sudah dihapus atau menimpa perubahan terbaru.
+12. Catat waktu yang dibutuhkan sampai perubahan terlihat di setiap platform.
+
+Jangan pernah melakukan direct database mutation pada production.
+
+D. RELATIONSHIP DAN DATA INTEGRITY
+1. Periksa foreign key dan relasi antarentitas.
+2. Periksa cascade, restrict, dan set-null sesuai business rule.
+3. Periksa orphan records.
+4. Periksa duplicate records.
+5. Periksa unique constraint.
+6. Periksa required field dan nullable field.
+7. Periksa soft delete, hard delete, archive, dan deactivate.
+8. Pastikan penghapusan parent tidak merusak data terkait secara tidak sengaja.
+9. Pastikan transaction dan rollback bekerja ketika sebagian proses gagal.
+10. Periksa race condition ketika data yang sama diubah bersamaan.
+11. Periksa konsistensi angka, total, dan agregasi.
+12. Periksa timezone dan format tanggal.
+13. Periksa currency, precision angka, dan pembulatan.
+14. Periksa urutan dan konsistensi migration.
+15. Periksa index yang diperlukan untuk query penting.
+
+E. DATABASE FAILURE TEST
+Pada environment testing, uji dengan aman:
+1. Database tidak tersedia.
+2. Koneksi timeout.
+3. Query gagal.
+4. Transaction gagal.
+5. Constraint violation.
+6. Data conflict.
+7. Koneksi terputus saat proses berlangsung.
+8. Kegagalan ketika operasi melibatkan lebih dari satu tabel.
+
+Pastikan aplikasi tidak menyatakan operasi berhasil ketika database gagal.
+Pastikan tidak ada data setengah jadi dan rollback dilakukan jika diperlukan.
+
+PHASE 8 — SUPER ADMIN PANEL DAN DAMPAK PERUBAHAN GLOBAL
+
+Audit semua fitur Super Admin, bukan hanya dashboard utamanya.
+
+Uji:
+1. Login dan logout Super Admin.
+2. Session dan session expiry.
+3. Role dan permission Super Admin.
+4. Manajemen user dan akun.
+5. Manajemen role dan permission jika tersedia.
+6. Pengaturan global aplikasi.
+7. Pengelolaan konten.
+8. Pengelolaan kategori, produk, layanan, atau entitas lain sesuai proyek.
+9. Aktivasi dan deaktivasi.
+10. Suspend dan unsuspend.
+11. Penghapusan dan pemulihan data jika tersedia.
+12. Dashboard, chart, statistik, dan laporan.
+13. Audit log dan riwayat aktivitas.
+14. Aksi massal/bulk action jika tersedia.
+15. Konfigurasi integrasi dan service jika tersedia.
+
+Untuk setiap perubahan Super Admin, uji dampaknya ke seluruh sistem.
+
+Contoh:
+- Super Admin mengubah data: verifikasi di database, API, Web, dan Mobile.
+- Super Admin menghapus data: verifikasi data tidak tampil sebagai data aktif
+  di seluruh platform dan relasi ditangani dengan benar.
+- Super Admin menonaktifkan user: pastikan user tidak dapat melakukan aksi
+  yang dilarang setelah perubahan berlaku.
+- Super Admin mengubah pengaturan global: pastikan seluruh fitur yang
+  bergantung pada pengaturan tersebut ikut menyesuaikan.
+- Super Admin mengubah role/permission: pastikan akses user berubah sesuai
+  aturan dan tidak terjadi privilege escalation.
+- Super Admin menghapus kategori atau entitas parent: verifikasi data turunan,
+  relasi, dan halaman yang menggunakan entitas tersebut.
+- Super Admin mengubah status layanan: verifikasi status yang sama di Web,
+  Mobile, API, dan database.
+
+Pastikan aksi Super Admin benar-benar mengubah data dan perilaku sistem,
+bukan hanya mengubah tampilan dashboard.
+
+PHASE 9 — CHART, DASHBOARD, STATISTICS, DAN REPORTING
+
+Audit semua chart, dashboard, angka ringkasan, statistik, dan laporan.
+
+1. Cocokkan angka dashboard dengan data sumber di database.
+2. Cocokkan agregasi chart dengan query atau API.
+3. Uji filter tanggal.
+4. Uji filter kategori dan status.
+5. Uji kombinasi filter.
+6. Uji rentang tanggal kosong dan rentang tanggal yang panjang.
+7. Uji kondisi data kosong.
+8. Uji data bernilai nol dan null.
+9. Uji perubahan angka setelah create.
+10. Uji perubahan angka setelah update.
+11. Uji perubahan angka setelah delete atau soft delete.
+12. Uji perubahan angka setelah status berubah.
+13. Pastikan chart tidak menampilkan data stale setelah perubahan.
+14. Periksa timezone dan batas awal/akhir tanggal.
+15. Periksa pembulatan, persentase, total, dan perhitungan.
+16. Pastikan Web dan Super Admin tidak menampilkan angka yang bertentangan
+    untuk sumber data dan filter yang sama.
+17. Periksa export laporan jika tersedia.
+18. Cocokkan hasil export dengan data yang ditampilkan.
+
+PHASE 10 — SECURITY TESTING
+
+Lakukan security testing sesuai ruang lingkup dan izin environment.
+
+Periksa:
+1. Authentication dan session management.
+2. Authorization dan role-based access control.
+3. Akses endpoint tanpa login.
+4. Akses endpoint dengan role yang tidak sesuai.
+5. IDOR dan akses data milik user lain.
+6. Validasi dan sanitasi input.
+7. SQL injection atau NoSQL injection sesuai teknologi.
+8. XSS dan CSRF jika relevan.
+9. File upload validation dan kontrol akses file.
+10. Kebocoran secret, token, credential, atau data sensitif.
+11. Penyimpanan token dan data lokal di Mobile.
+12. Rate limiting dan brute-force protection.
+13. CORS dan security headers.
+14. Error message yang membocorkan detail internal.
+15. Hak akses Super Admin dan kemungkinan privilege escalation.
+16. Akses data setelah logout atau session expiry.
+17. Webhook dan integrasi eksternal.
+18. Dependency yang diketahui memiliki kerentanan.
+
+Jangan melakukan serangan destruktif, denial of service, atau pengujian terhadap
+sistem pihak ketiga tanpa izin. Gunakan akun dan data testing yang disediakan.
+Catat bukti, tingkat risiko, dampak, dan rekomendasi mitigasi.
+
+PHASE 11 — PERFORMANCE DAN RESOURCE EFFICIENCY
+
+Periksa dan ukur:
+1. Waktu loading halaman Web.
+2. Waktu loading screen Mobile.
+3. API response time.
+4. Query database yang lambat.
+5. Query berulang dan N+1 query.
+6. Penggunaan pagination dan limit.
+7. Ukuran bundle dan asset.
+8. Memory usage.
+9. Potensi memory leak.
+10. Render berulang yang tidak perlu.
+11. Penggunaan CPU dan resource Mobile.
+12. Performa ketika jumlah data besar.
+13. Performa ketika koneksi lambat.
+14. Cache dan cache invalidation.
+15. Background task yang berlebihan.
+16. Proses upload/download file berukuran besar.
+
+Jangan melakukan optimasi spekulatif. Ukur masalah terlebih dahulu, identifikasi
+root cause, lakukan perubahan yang relevan, lalu bandingkan hasil sebelum dan
+sesudah perbaikan.
+
+PHASE 12 — BUG TRACKING DAN PRIORITIZATION
+
+Setiap bug harus dicatat sebelum diperbaiki.
+
+Untuk setiap bug, catat:
+- Bug ID.
+- Judul.
+- Severity: Critical, High, Medium, atau Low.
+- Priority.
+- Platform dan halaman/fitur.
+- Environment.
+- Kondisi awal.
+- Langkah reproduksi.
+- Expected result.
+- Actual result.
+- Bukti berupa log, screenshot, response, atau query bila tersedia.
+- Root cause.
+- File atau komponen yang terdampak.
+- Status perbaikan.
+- Test yang membuktikan perbaikan.
+- Hasil regression test.
+
+Jangan menggabungkan beberapa bug berbeda menjadi satu laporan jika root cause
+atau dampaknya berbeda. Jangan menutup bug tanpa bukti verifikasi.
+
+PHASE 13 — BUG FIXING DENGAN TDD
+
+Perbaiki bug secara sistematis menggunakan pendekatan test-driven development
+jika test framework dan kondisi proyek memungkinkan.
+
+Untuk setiap bug:
+1. Reproduksi bug.
+2. Pastikan actual result berbeda dari expected result.
+3. Investigasi root cause.
+4. Buat atau perbarui automated test untuk mereproduksi bug.
+5. Jalankan test dan pastikan test gagal sebelum perbaikan jika memungkinkan.
+6. Perbaiki penyebab utama, bukan sekadar gejalanya.
+7. Jalankan test terkait dan pastikan lulus.
+8. Jalankan test pada layer lain yang terdampak.
+9. Jalankan regression test.
+10. Periksa perubahan tidak merusak fitur lain.
+11. Catat file yang diubah dan alasan perubahan.
+
+Jangan menghapus test agar pipeline menjadi hijau.
+Jangan menonaktifkan validasi atau security check untuk membuat test lolos.
+Jangan melakukan refactor besar yang tidak diperlukan saat memperbaiki bug
+kecil, kecuali ada alasan teknis yang kuat dan terdokumentasi.
+
+PHASE 14 — REGRESSION DAN END-TO-END TESTING
+
+Setelah perbaikan, jalankan pengujian ulang.
+
+1. Jalankan seluruh test otomatis yang relevan.
+2. Jalankan lint dan type checking jika tersedia.
+3. Jalankan build Web.
+4. Jalankan build Mobile.
+5. Jalankan test backend/API.
+6. Jalankan database migration test di environment aman.
+7. Jalankan ulang seluruh skenario CRUD.
+8. Jalankan ulang cross-platform Web-Mobile.
+9. Jalankan ulang alur Super Admin.
+10. Jalankan ulang validasi chart dan statistik.
+11. Jalankan ulang security test yang terkait perubahan.
+12. Jalankan ulang performance test yang terkait perubahan.
+13. Jalankan end-to-end user journey utama dari awal sampai akhir.
+
+Contoh user journey disesuaikan dengan fitur aplikasi:
+registrasi/login -> aktivitas utama user -> pembuatan/perubahan data ->
+verifikasi data di platform lain -> tindakan Super Admin -> verifikasi dampak
+perubahan -> logout.
+
+Jangan menyatakan regression lulus jika hanya menjalankan satu test kecil
+sementara area lain yang terdampak belum diperiksa.
+
+PHASE 15 — CHECKPOINT, SUBAGENT, DAN PENGELOLAAN PROGRES
+
+Buat dan perbarui file berikut di repository:
+
+1. AUDIT_PROGRESS.md
+   Isi:
+   - Fase yang sudah selesai.
+   - Fase yang sedang dikerjakan.
+   - Fase yang belum dikerjakan.
+   - Item yang BLOCKED.
+   - Keputusan dan asumsi penting.
+   - Langkah berikutnya.
+
+2. TEST_EXECUTION_LOG.md
+   Isi:
+   - ID test case.
+   - Fitur dan platform.
+   - Environment.
+   - Langkah pengujian.
+   - Expected result.
+   - Actual result.
+   - Status PASS/FAIL/BLOCKED/NOT TESTED.
+   - Bukti dan catatan.
+
+3. BUG_TRACKER.md
+   Isi:
+   - Daftar bug.
+   - Severity dan priority.
+   - Langkah reproduksi.
+   - Root cause.
+   - Status perbaikan.
+   - Test perbaikan.
+   - Hasil regression.
+
+Perbarui checkpoint setelah setiap fase atau kelompok pekerjaan besar.
+Jika sesi atau proses terhenti, baca checkpoint terakhir dan lanjutkan dari
+status terakhir. Jangan mengulang atau melewatkan pekerjaan tanpa memeriksa
+checkpoint.
+
+Jika fitur dapat diaudit secara independen dan lingkungan mendukung subagent,
+bagi pekerjaan menjadi beberapa agent:
+- Agent Web QA.
+- Agent Mobile QA.
+- Agent Backend/API QA.
+- Agent Database QA.
+- Agent Security QA.
+- Agent Super Admin dan Data Integrity QA.
+- Agent Performance QA.
+
+Setiap agent wajib memberikan laporan dengan bukti, bukan asumsi. Koordinasikan
+perubahan file agar tidak terjadi konflik. Review hasil agent sebelum
+menggabungkan perubahan. Jika subagent tidak tersedia, lakukan pekerjaan
+secara berurutan dan catat keterbatasannya.
+
+PHASE 16 — FINAL ACCEPTANCE DAN LAPORAN AKHIR
+
+Buat laporan akhir yang lengkap dan faktual.
+
+A. EXECUTIVE SUMMARY
+- Kondisi keseluruhan aplikasi.
+- Ringkasan arsitektur.
+- Jumlah fitur yang ditemukan.
+- Jumlah test PASS.
+- Jumlah test FAIL.
+- Jumlah test BLOCKED.
+- Jumlah test NOT TESTED.
+- Jumlah bug berdasarkan severity.
+- Status Web, Mobile, Backend, Database, dan Super Admin.
+
+B. WEB APPLICATION
+- Daftar fitur yang lulus.
+- Daftar fitur yang gagal.
+- Daftar fitur yang belum diuji.
+- Masalah UI, navigation, form, button, API, dan data.
+
+C. MOBILE APPLICATION
+- Daftar fitur yang lulus.
+- Daftar fitur yang gagal.
+- Daftar fitur yang belum diuji.
+- Masalah screen, navigation, device capability, network, dan stability.
+
+D. BACKEND DAN API
+- Endpoint yang diuji.
+- Endpoint yang gagal.
+- Masalah validasi, authorization, response, dan business logic.
+- Masalah integrasi dan background process.
+
+E. DATABASE DAN DATA INTEGRITY
+- Status koneksi database.
+- Hasil verifikasi CRUD.
+- Hasil direct database change test.
+- Hasil cross-platform data verification.
+- Masalah cache, realtime, polling, atau sinkronisasi.
+- Masalah relasi, constraint, orphan, duplicate, transaction, dan rollback.
+- Risiko kehilangan atau inkonsistensi data.
+
+F. SUPER ADMIN
+- Fitur Super Admin yang diuji.
+- Hasil pengujian role dan permission.
+- Dampak perubahan global.
+- Dampak perubahan terhadap Web, Mobile, API, dan database.
+- Temuan yang belum terselesaikan.
+
+G. WEB-MOBILE PARITY
+- Fitur yang sudah setara.
+- Fitur yang tidak tersedia pada salah satu platform.
+- Perbedaan business logic.
+- Masalah konsistensi data dan sinkronisasi.
+- Alasan perbedaan jika memang disengaja.
+
+H. CHART, STATISTICS, DAN REPORTING
+- Chart dan statistik yang diuji.
+- Kecocokan angka dengan sumber data.
+- Masalah filter, agregasi, timezone, dan stale data.
+- Status export laporan jika tersedia.
+
+I. SECURITY DAN PERFORMANCE
+- Temuan keamanan dan tingkat risikonya.
+- Temuan performa dan hasil pengukuran.
+- Dampak terhadap pengguna dan sistem.
+- Perbaikan yang sudah dilakukan dan rekomendasi yang tersisa.
+
+J. BUG DAN PERBAIKAN
+Untuk setiap bug, tampilkan:
+- ID dan judul.
+- Severity dan priority.
+- Platform/lokasi.
+- Langkah reproduksi.
+- Expected vs actual result.
+- Root cause.
+- Perbaikan.
+- File yang diubah.
+- Test yang membuktikan perbaikan.
+- Hasil regression.
+
+K. FILE YANG DIUBAH
+- Daftar file.
+- Ringkasan perubahan.
+- Alasan perubahan.
+- Risiko perubahan.
+- Test yang dijalankan setelah perubahan.
+
+L. BLOCKED DAN NOT TESTED
+- Item yang tidak dapat diuji.
+- Alasan.
+- Akses, environment, perangkat, akun, atau dependency yang dibutuhkan.
+- Risiko jika item tersebut belum diuji.
+
+M. ACCEPTANCE STATUS
+Gunakan definisi:
+- PASS: sudah diuji dan hasil sesuai expected result.
+- FAIL: sudah diuji dan hasil tidak sesuai expected result.
+- BLOCKED: tidak dapat diuji karena akses, environment, dependency, atau
+  keterbatasan teknis.
+- NOT TESTED: belum dijalankan.
+
+Jangan menyatakan aplikasi 100% aman, bebas bug, atau siap production hanya
+berdasarkan test terbatas. Jelaskan cakupan, batasan, dan risiko yang tersisa.
+
+KRITERIA SELESAI
+
+Audit baru boleh dinyatakan selesai apabila:
+1. Inventaris fitur Web, Mobile, Backend, Database, dan Super Admin tersedia.
+2. Setiap item inventaris memiliki status pengujian.
+3. Semua tombol dan komponen interaktif yang dapat diuji sudah diperiksa.
+4. Skenario CRUD sudah diverifikasi terhadap database pada environment aman.
+5. Direct database change test sudah dilakukan jika akses dan kondisi aman
+   memungkinkan; jika tidak, catat sebagai BLOCKED.
+6. Perubahan data dapat diverifikasi lintas platform sesuai desain sinkronisasi.
+7. Dampak perubahan Super Admin sudah diuji.
+8. Chart, statistik, dan laporan sudah dibandingkan dengan sumber data.
+9. Bug yang diperbaiki memiliki test dan regression test.
+10. Build dan test suite relevan sudah dijalankan.
+11. Semua item BLOCKED dan NOT TESTED dijelaskan.
+12. Checkpoint dan laporan akhir sudah diperbarui.
+13. Tidak ada klaim hasil yang tidak didukung bukti.
+
+INSTRUKSI EKSEKUSI TERAKHIR
+
+Mulai dari project discovery. Pahami repository, petakan seluruh komponen,
+pastikan cara menjalankan aplikasi, dan pastikan environment yang dipakai aman.
+
+Setelah itu jalankan audit secara bertahap. Jangan langsung mengubah banyak
+file sekaligus. Inventarisasi, uji, reproduksi bug, catat bukti, perbaiki,
+dan verifikasi kembali.
+
+Prioritas utama:
+1. Kebenaran fungsi seluruh fitur.
+2. Koneksi database dan konsistensi data.
+3. Kesetaraan fitur Web dan Mobile.
+4. Dampak perubahan Super Admin terhadap seluruh sistem.
+5. Keamanan dan perlindungan data.
+6. Stabilitas, performa, dan regression.
+
+Kerjakan berdasarkan bukti nyata. Jangan melewatkan fitur. Jangan mengarang
+hasil. Jika suatu hal tidak dapat diverifikasi, nyatakan dengan jujur sebagai
+BLOCKED atau NOT TESTED dan jelaskan alasannya.

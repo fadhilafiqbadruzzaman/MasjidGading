@@ -56,6 +56,11 @@ class _LoginScreenState extends State<LoginScreen>
 
     if (success && mounted) {
       Get.offAllNamed(AppRoutes.home);
+      if (authCtrl.needsProfileCompletion()) {
+        Get.offAllNamed(AppRoutes.completeProfile);
+      } else {
+        Get.offAllNamed(AppRoutes.home);
+      }
     } else if (mounted) {
       HapticFeedback.heavyImpact();
       final error = authCtrl.errorMessage.value ?? 'Login gagal';

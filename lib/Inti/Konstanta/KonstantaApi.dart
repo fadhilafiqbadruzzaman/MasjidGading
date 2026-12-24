@@ -17,4 +17,16 @@ class ApiConstants {
     'GOOGLE_WEB_CLIENT_ID',
     defaultValue: '66065694409-fr67h2ks34maamjvdcbs9tqhf1iabr5f.apps.googleusercontent.com',
   );
+
+  static String resolveStorageUrl(String? path) {
+    final p = (path ?? '').trim();
+    if (p.isEmpty) return '';
+    if (p.startsWith('http://') || p.startsWith('https://')) return p;
+    final origin = baseUrl.endsWith('/api')
+        ? baseUrl.substring(0, baseUrl.length - 4)
+        : (storageUrl.endsWith('/storage')
+            ? storageUrl.substring(0, storageUrl.length - 8)
+            : storageUrl);
+    return p.startsWith('/') ? '$origin$p' : '$origin/$p';
+  }
 }

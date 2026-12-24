@@ -14,16 +14,19 @@ class ApiException implements Exception {
   final ApiErrorType type;
   final String message;
   final int? statusCode;
+  final Map<String, String> fieldErrors;
 
   const ApiException({
     required this.type,
     required this.message,
     this.statusCode,
+    this.fieldErrors = const {},
   });
 
   factory ApiException.fromDioException(DioException e) {
     final statusCode = e.response?.statusCode;
     final serverMessage = _extractServerMessage(e.response?.data);
+    final errors = _extractFieldErrors(e.response?.data);
 
     switch (e.type) {
       case DioExceptionType.connectionTimeout:
@@ -53,6 +56,7 @@ class ApiException implements Exception {
             type: ApiErrorType.validation,
             message: serverMessage ?? 'Data yang dikirim tidak valid.',
             statusCode: statusCode,
+            fieldErrors: errors,
           );
         }
         if (statusCode != null && statusCode >= 500) {
@@ -87,6 +91,21 @@ class ApiException implements Exception {
           statusCode: statusCode,
         );
     }
+  }
+
+  static Map<String, String> _extractFieldErrors(dynamic data) {
+    final out = <String, String>{};
+    if (data is Map<String, dynamic> && data['errors'] is Map) {
+      final raw = data['errors'] as Map;
+      raw.forEach((key, value) {
+        if (value is List && value.isNotEmpty) {
+          out[key.toString()] = value.first.toString();
+        } else if (value != null) {
+          out[key.toString()] = value.toString();
+        }
+      });
+    }
+    return out;
   }
 
   static String? _extractServerMessage(dynamic data) {

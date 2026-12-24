@@ -15,7 +15,21 @@ class LocalStorageService {
     if (_instance == null) {
       _instance = LocalStorageService._();
       _prefs = await SharedPreferences.getInstance();
-      await _instance!._seedDefaultDataIfEmpty();
+      if (_prefs!.getBool('offline_dummy_cleared_v2') != true) {
+        for (final k in [
+          keyAnnouncements,
+          keyEvents,
+          keyCampaigns,
+          keyZakatPeriod,
+          keyQurbanPackages,
+          keyQurbanAnimals,
+          keyQurbanDistributions,
+          keyTransparencyPrograms,
+        ]) {
+          await _prefs!.remove(k);
+        }
+        await _prefs!.setBool('offline_dummy_cleared_v2', true);
+      }
     }
     return _instance!;
   }

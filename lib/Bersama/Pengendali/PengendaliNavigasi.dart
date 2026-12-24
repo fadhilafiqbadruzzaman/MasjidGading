@@ -12,10 +12,14 @@ class NavigationController extends GetxController {
     currentIndex.value = index;
   }
 
-  void onItemTapped(int index, bool isAdmin) {
+  void onItemTapped(int index, bool isAdmin, {bool isMarbot = false}) {
     HapticFeedback.selectionClick();
     if (index == 4 && isAdmin) {
       Get.toNamed(AppRoutes.adminHub);
+      return;
+    }
+    if (index == 4 && isMarbot) {
+      Get.toNamed(AppRoutes.marbotTasks);
       return;
     }
     currentIndex.value = index;

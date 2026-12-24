@@ -18,4 +18,9 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
 MIDTRANS_SERVER_KEY = os.getenv("MIDTRANS_SERVER_KEY", "")
 MIDTRANS_CLIENT_KEY = os.getenv("MIDTRANS_CLIENT_KEY", "")
+_raw_cors = os.getenv(
+    "CORS_ALLOW_ORIGINS",
+    "http://localhost:8088,http://127.0.0.1:8088,http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000,http://127.0.0.1:3000",
+)
+CORS_ALLOW_ORIGINS = [o.strip() for o in _raw_cors.split(",") if o.strip()]
 

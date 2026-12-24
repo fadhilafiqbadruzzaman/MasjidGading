@@ -60,10 +60,11 @@ class _EventListScreenState extends State<EventListScreen> {
 
   Future<void> _fetchEvents() async {
     try {
-      final response = await ApiClient().dio.get('/events');
+      final response = await ApiClient().dio.get('/events?per_page=30');
       if (response.data['success'] == true) {
-        final list = response.data['data']['data'] as List? ?? [];
-        if (mounted && list.isNotEmpty) {
+        final raw = response.data['data'];
+        final list = raw is List ? raw : (raw is Map && raw['data'] is List ? raw['data'] as List : const []);
+        if (mounted) {
           final storage = await LocalStorageService.getInstance();
           await storage.saveData(LocalStorageService.keyEvents, list);
           setState(() {
@@ -97,8 +98,7 @@ class _EventListScreenState extends State<EventListScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: AppTheme.primary,
+      body: TactileRefreshIndicator(
         onRefresh: _fetchEvents,
         child: Column(
           children: [
@@ -183,10 +183,12 @@ class _EventListScreenState extends State<EventListScreen> {
                                   );
                                 }
 
-                                return ListView.builder(
-                                  padding: const EdgeInsets.symmetric(vertical: AppTheme.spaceSM),
-                                  itemCount: displayedList.length,
-                                  itemBuilder: (context, index) {
+                                return ExitAnimatedSwitcher(
+                                  child: ListView.builder(
+                                    key: ValueKey<bool>(_showFavoritesOnly),
+                                    padding: const EdgeInsets.symmetric(vertical: AppTheme.spaceSM),
+                                    itemCount: displayedList.length,
+                                    itemBuilder: (context, index) {
                                     final event = displayedList[index];
                                     final isAlmostFull = (event.capacity != null &&
                                         (event.capacity! - event.activeRegistrationsCount) <= 3 &&
@@ -200,9 +202,10 @@ class _EventListScreenState extends State<EventListScreen> {
                                           vertical: 5,
                                         ),
                                         child: BouncyCard(
-                                          onTap: () {
+                                          onTap: () async {
                                             HapticFeedback.selectionClick();
-                                            Get.toNamed(AppRoutes.eventDetail, arguments: event);
+                                            await Get.toNamed(AppRoutes.eventDetail, arguments: event);
+                                            _fetchEvents();
                                           },
                                           padding: const EdgeInsets.all(AppTheme.spaceMD),
                                           child: Column(
@@ -231,18 +234,20 @@ class _EventListScreenState extends State<EventListScreen> {
                                                     ),
                                                   ),
                                                   const Spacer(),
-                                                  if (event.isFull)
-                                                    _buildBadge(context, 'Kuota Penuh', Colors.red)
+                                                  if (event.isRegistered)
+                                                    _buildBadge(context, 'Sudah Terdaftar ✓', AppTheme.primary)
+                                                  else if (event.isFull)
+                                                    _buildBadge(context, 'Kuota Penuh', AppTheme.textMuted)
                                                   else if (isAlmostFull)
                                                     PulsingBadge(
                                                       child: _buildBadge(
                                                         context,
                                                         'Sisa ${event.capacity! - event.activeRegistrationsCount} Slot!',
-                                                        Colors.orange.shade800,
+                                                        AppTheme.secondary,
                                                       ),
                                                     )
                                                   else if (event.isRegistrationOpen)
-                                                    _buildBadge(context, 'Buka Pendaftaran', const Color(0xFF047857)),
+                                                    _buildBadge(context, 'Buka Pendaftaran', AppTheme.primary),
                                                   const SizedBox(width: 4),
                                                   BouncyBookmarkButton(
                                                     initialIsBookmarked: _bookmarkedEventIds.contains(event.id),
@@ -265,10 +270,13 @@ class _EventListScreenState extends State<EventListScreen> {
 
                                           const SizedBox(height: AppTheme.spaceSM + 2),
 
-                                          Text(
-                                            event.title,
-                                            style: Theme.of(context).textTheme.titleMedium!.copyWith(
-                                              fontWeight: FontWeight.w700,
+                                          SharedHero(
+                                            tag: 'evt_title_${event.id}',
+                                            child: Text(
+                                              event.title,
+                                              style: Theme.of(context).textTheme.titleMedium!.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                             ),
                                           ),
 
@@ -322,6 +330,7 @@ class _EventListScreenState extends State<EventListScreen> {
                                   ),
                                 );
                               },
+                              ),
                             );
                           },
                         ),

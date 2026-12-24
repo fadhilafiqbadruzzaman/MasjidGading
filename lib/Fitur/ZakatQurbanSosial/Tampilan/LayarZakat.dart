@@ -1,4 +1,5 @@
 // Halaman kalkulator zakat maal/fitrah dan pembayaran zakat.
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -223,7 +224,7 @@ class _ZakatScreenState extends State<ZakatScreen> with SingleTickerProviderStat
         setState(() {
           _myTransactions = rawData is List
               ? rawData
-              : (rawData?['data'] as List? ?? []);
+              : (rawData is Map && rawData['data'] is List ? rawData['data'] as List : <dynamic>[]);
           _isLoadingMyTransactions = false;
         });
       }
@@ -787,50 +788,141 @@ class _ZakatScreenState extends State<ZakatScreen> with SingleTickerProviderStat
       {'title': '8. Ibnu Sabil', 'desc': 'Musafir atau perantau yang kehabisan bekal dalam perjalanan ketaatan.'},
     ];
 
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: asnafs.length,
-      itemBuilder: (ctx, idx) {
-        final a = asnafs[idx];
-        return StaggeredSlideFade(
-          index: idx,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: BouncyCard(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: AppTheme.primary.withOpacity(0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Center(
-                      child: Text(
-                        '${idx + 1}',
-                        style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(a['title']!, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                        const SizedBox(height: 3),
-                        Text(a['desc']!, style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    return RefreshIndicator(
+      onRefresh: _fetchZakatDistributions,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Bukti Penyaluran Zakat ke Mustahik',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppTheme.primary),
           ),
-        );
-      },
+          const SizedBox(height: 10),
+          if (_zakatDistributions.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Belum ada data penyaluran zakat tercatat.',
+                  style: TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                ),
+              ),
+            )
+          else
+            ..._zakatDistributions.map((zd) {
+              final docUrl = ApiConstants.resolveStorageUrl(zd['documentation_url']?.toString());
+              final notes = (zd['notes']?.toString() ?? '').trim();
+              final amt = num.tryParse(zd['amount']?.toString() ?? '0') ?? 0;
+              final rice = num.tryParse(zd['rice_kg']?.toString() ?? '0') ?? 0;
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              zd['recipient_name']?.toString() ?? zd['mustahik_name']?.toString() ?? '-',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.green.shade50,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              amt > 0 ? CurrencyFormatter.format(amt) : '$rice Kg Beras',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green.shade800),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Asnaf: ${(zd['asnaf_category'] ?? '-').toString().toUpperCase()} • ${zd['distributed_at'] ?? '-'}',
+                        style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                      ),
+                      if (notes.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(notes, style: const TextStyle(fontSize: 12)),
+                      ],
+                      if (docUrl.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            docUrl,
+                            height: 170,
+                            width: double.infinity,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Container(
+                              height: 100,
+                              color: Colors.grey.shade100,
+                              child: const Center(child: Icon(Icons.broken_image_outlined, color: Colors.grey)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }),
+          const SizedBox(height: 16),
+          const Text(
+            '8 Golongan Penerima Zakat (Asnaf)',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.primary),
+          ),
+          const SizedBox(height: 10),
+          ...List.generate(asnafs.length, (idx) {
+            final a = asnafs[idx];
+            return StaggeredSlideFade(
+              index: idx,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: BouncyCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppTheme.primary.withOpacity(0.1),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Center(
+                          child: Text(
+                            '${idx + 1}',
+                            style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(a['title']!, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            const SizedBox(height: 3),
+                            Text(a['desc']!, style: const TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
     );
   }
 
@@ -871,7 +963,10 @@ class _ZakatScreenState extends State<ZakatScreen> with SingleTickerProviderStat
         final statusVal = (tx['payment_status'] ?? tx['status'] ?? 'pending').toString().toLowerCase();
         final isPaid = statusVal == 'paid' || statusVal == 'completed' || statusVal == 'success';
         final isPending = statusVal == 'pending';
-        final snapToken = tx['snap_token']?.toString() ?? '';
+        final isCancelled = statusVal == 'cancelled' || statusVal == 'cancel' || statusVal == 'expired' || statusVal == 'expire';
+        final snapToken = tx['snap_token']?.toString() ??
+            RegExp(r'/vtweb/([A-Za-z0-9\-]+)').firstMatch(tx['payment_url']?.toString() ?? '')?.group(1) ??
+            '';
         final amountVal = tx['total_amount'] ?? tx['amount'] ?? 0;
         final riceVal = tx['total_rice_kg'] ?? tx['rice_kg'];
 
@@ -894,15 +989,25 @@ class _ZakatScreenState extends State<ZakatScreen> with SingleTickerProviderStat
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: isPaid ? Colors.green.shade100 : Colors.amber.shade100,
+                          color: isPaid
+                              ? Colors.green.shade100
+                              : (isCancelled ? Colors.red.shade100 : Colors.amber.shade100),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
-                          isPaid ? 'BERHASIL' : (isPending ? 'MENUNGGU' : statusVal.toUpperCase()),
+                          isPaid
+                              ? 'BERHASIL'
+                              : (isPending
+                                  ? 'MENUNGGU'
+                                  : (statusVal == 'cancelled' || statusVal == 'cancel'
+                                      ? 'DIBATALKAN'
+                                      : statusVal.toUpperCase())),
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
-                            color: isPaid ? Colors.green.shade900 : Colors.amber.shade900,
+                            color: isPaid
+                                ? Colors.green.shade900
+                                : (isCancelled ? Colors.red.shade900 : Colors.amber.shade900),
                           ),
                         ),
                       ),
@@ -937,6 +1042,58 @@ class _ZakatScreenState extends State<ZakatScreen> with SingleTickerProviderStat
                           icon: const Icon(Icons.sync, size: 16),
                           label: const Text('Cek Status'),
                           onPressed: () => _syncTransactionStatus(tx['order_id']),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+                          icon: const Icon(Icons.cancel_outlined, size: 16),
+                          label: const Text('Batalkan'),
+                          onPressed: () async {
+                            final orderId = tx['order_id']?.toString() ?? '';
+                            if (orderId.isEmpty) return;
+                            final okCancel = await showDialog<bool>(
+                              context: context,
+                              builder: (dCtx) => AlertDialog(
+                                title: const Text('Batalkan Zakat?'),
+                                content: Text('Transaksi $orderId akan diubah menjadi Dibatalkan.'),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Kembali')),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                    onPressed: () => Navigator.pop(dCtx, true),
+                                    child: const Text('Batalkan'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (okCancel != true) return;
+                            try {
+                              await ApiClient().dio.post('/zakat/$orderId/cancel');
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Transaksi zakat dibatalkan.'), backgroundColor: Colors.grey),
+                                );
+                              }
+                              _fetchMyTransactions();
+                            } on DioException catch (e) {
+                              final serverMsg = (e.response?.data is Map)
+                                  ? (e.response?.data['detail'] ?? e.response?.data['message'])?.toString()
+                                  : null;
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(serverMsg ?? 'Gagal membatalkan transaksi (${e.response?.statusCode ?? 'koneksi'}).'),
+                                    backgroundColor: Colors.red,
+                                  ),
+                                );
+                              }
+                            } catch (_) {
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Gagal membatalkan transaksi.'), backgroundColor: Colors.red),
+                                );
+                              }
+                            }
+                          },
                         ),
                       ],
                     ),

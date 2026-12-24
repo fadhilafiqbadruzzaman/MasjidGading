@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../Aplikasi/Rute/DaftarRute.dart';
 import '../../../Inti/Jaringan/KlienApi.dart';
+import '../../../Inti/Konstanta/KonstantaApi.dart';
 import '../../../Inti/Penyimpanan/LayananPenyimpananLokal.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatMataUang.dart';
@@ -46,10 +47,11 @@ class _DonationCampaignListScreenState extends State<DonationCampaignListScreen>
 
   Future<void> _fetchCampaigns() async {
     try {
-      final res = await ApiClient().dio.get('/donation-campaigns');
+      final res = await ApiClient().dio.get('/donation-campaigns?per_page=30');
       if (res.data['success'] == true) {
-        final list = res.data['data']['data'] as List? ?? [];
-        if (mounted && list.isNotEmpty) {
+        final raw = res.data['data'];
+        final list = raw is List ? raw : (raw is Map && raw['data'] is List ? raw['data'] as List : const []);
+        if (mounted) {
           final storage = await LocalStorageService.getInstance();
           await storage.saveData(LocalStorageService.keyCampaigns, list);
           setState(() {
@@ -91,8 +93,7 @@ class _DonationCampaignListScreenState extends State<DonationCampaignListScreen>
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: AppTheme.primary,
+      body: TactileRefreshIndicator(
         onRefresh: _fetchCampaigns,
         child: Column(
           children: [
@@ -152,31 +153,55 @@ class _DonationCampaignListScreenState extends State<DonationCampaignListScreen>
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          // Category chip
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: AppTheme.spaceSM,
-                                              vertical: AppTheme.spaceXXS + 1,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: AppTheme.primary.withOpacity(0.08),
-                                              borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-                                            ),
-                                            child: Text(
-                                              'Infaq & Sedekah Masjid',
-                                              style: Theme.of(context).textTheme.labelSmall!.copyWith(
-                                                color: AppTheme.primary,
-                                                fontWeight: FontWeight.w700,
+                                          // Category & status chips
+                                          Row(
+                                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                            children: [
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: AppTheme.spaceSM,
+                                                  vertical: AppTheme.spaceXXS + 1,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: AppTheme.softGreen,
+                                                  borderRadius: BorderRadius.circular(AppTheme.radiusFull),
+                                                ),
+                                                child: Text(
+                                                  'Infaq & Sedekah Masjid',
+                                                  style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                                                    color: AppTheme.primary,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
                                               ),
-                                            ),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                                decoration: BoxDecoration(
+                                                  color: campaign.isCompleted ? AppTheme.surfaceSubtle : AppTheme.softGreen,
+                                                  borderRadius: BorderRadius.circular(AppTheme.radiusFull),
+                                                  border: Border.all(color: AppTheme.softGreenBorder),
+                                                ),
+                                                child: Text(
+                                                  campaign.isCompleted ? 'Selesai' : 'Aktif',
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: AppTheme.primary,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
 
                                           const SizedBox(height: AppTheme.spaceSM),
 
-                                          Text(
-                                            campaign.title,
-                                            style: Theme.of(context).textTheme.titleMedium!.copyWith(
-                                              fontWeight: FontWeight.w700,
+                                          SharedHero(
+                                            tag: 'camp_title_${campaign.id}',
+                                            child: Text(
+                                              campaign.title,
+                                              style: Theme.of(context).textTheme.titleMedium!.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                             ),
                                           ),
 
@@ -265,16 +290,79 @@ class _DonationCampaignListScreenState extends State<DonationCampaignListScreen>
                                             ],
                                           ),
 
+                                          if (campaign.disbursedAmount > 0) ...[
+                                            const SizedBox(height: 8),
+                                            Row(
+                                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                              children: [
+                                                Text(
+                                                  'Tersalurkan: ${CurrencyFormatter.format(campaign.disbursedAmount)}',
+                                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: AppTheme.primary),
+                                                ),
+                                                Text(
+                                                  'Sisa: ${CurrencyFormatter.format(campaign.remainingAmount)}',
+                                                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.textMuted),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+
+                                          Builder(
+                                            builder: (_) {
+                                              final bUrl = ApiConstants.resolveStorageUrl(campaign.beforeImagePath);
+                                              final aUrl = ApiConstants.resolveStorageUrl(campaign.afterImagePath);
+                                              if (bUrl.isEmpty && aUrl.isEmpty) return const SizedBox.shrink();
+                                              return Padding(
+                                                padding: const EdgeInsets.only(top: 10),
+                                                child: Row(
+                                                  children: [
+                                                    if (bUrl.isNotEmpty)
+                                                      Expanded(
+                                                        child: Column(
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            const Text('Foto Before', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.textMuted)),
+                                                            const SizedBox(height: 4),
+                                                            ClipRRect(
+                                                              borderRadius: BorderRadius.circular(10),
+                                                              child: Image.network(bUrl, height: 84, width: double.infinity, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    if (bUrl.isNotEmpty && aUrl.isNotEmpty) const SizedBox(width: 10),
+                                                    if (aUrl.isNotEmpty)
+                                                      Expanded(
+                                                        child: Column(
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            const Text('Foto After', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: AppTheme.primary)),
+                                                            const SizedBox(height: 4),
+                                                            ClipRRect(
+                                                              borderRadius: BorderRadius.circular(10),
+                                                              child: Image.network(aUrl, height: 84, width: double.infinity, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const SizedBox.shrink()),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
+                                              );
+                                            },
+                                          ),
+
                                           const SizedBox(height: AppTheme.spaceMD),
 
                                           SizedBox(
                                             width: double.infinity,
                                             child: ElevatedButton(
-                                              onPressed: () {
-                                                HapticFeedback.lightImpact();
-                                                Get.toNamed(AppRoutes.donate, arguments: campaign);
-                                              },
-                                              child: const Text('Salurkan Donasi'),
+                                              onPressed: campaign.isCompleted
+                                                  ? null
+                                                  : () {
+                                                      HapticFeedback.lightImpact();
+                                                      Get.toNamed(AppRoutes.donate, arguments: campaign);
+                                                    },
+                                              child: Text(campaign.isCompleted ? 'Kampanye Selesai' : 'Salurkan Donasi'),
                                             ),
                                           ),
                                         ],

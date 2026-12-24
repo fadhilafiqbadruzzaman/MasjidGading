@@ -1,8 +1,10 @@
 // Halaman pusat admin masjid untuk akses cepat menu pengelolaan.
 import 'dart:async';
+import 'dart:io';
 import 'package:dio/dio.dart' as dio_pkg;
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../Aplikasi/Rute/DaftarRute.dart';
 import '../../../Inti/Konstanta/KonstantaApi.dart';
@@ -453,6 +455,8 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                           separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (context, idx) {
                             final p = participants[idx];
+                            final pStatus = (p['status'] ?? 'registered').toString().toLowerCase();
+                            final isAttended = pStatus == 'attended';
                             final dynamic nestedUser = p['user'];
                             final user = nestedUser is Map
                                 ? nestedUser
@@ -473,12 +477,43 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                                   Text('Email: ${user['email'] ?? '-'}', style: const TextStyle(fontSize: 12)),
                                   Text('No. HP / WA: ${user['phone'] ?? '-'}', style: const TextStyle(fontSize: 12, color: AppTheme.primary)),
                                   Text('Waktu Daftar: ${DateFormatter.formatWithTime(p['registered_at'])}', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 8,
+                                    children: [
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: () async {
+                                          try {
+                                            final nextSt = isAttended ? 'registered' : 'attended';
+                                            await ApiClient().dio.put('/admin/event-registrations/${p['id']}/status', data: {'status': nextSt});
+                                            if (Navigator.canPop(ctx)) Navigator.pop(ctx);
+                                            messenger.showSnackBar(const SnackBar(content: Text('Status kehadiran diperbarui.'), backgroundColor: Colors.green));
+                                            _showEventParticipants(event);
+                                          } catch (_) {
+                                            messenger.showSnackBar(const SnackBar(content: Text('Gagal memperbarui kehadiran.'), backgroundColor: Colors.red));
+                                          }
+                                        },
+                                        child: Text(isAttended ? 'Batal Hadir' : 'Tandai Hadir', style: const TextStyle(fontSize: 11)),
+                                      ),
+                                    ],
+                                  ),
                                 ],
                               ),
                               trailing: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(color: Colors.green.shade100, borderRadius: BorderRadius.circular(8)),
-                                child: const Text('Terdaftar', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green)),
+                                decoration: BoxDecoration(
+                                  color: isAttended ? Colors.blue.shade100 : Colors.green.shade100,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  isAttended ? 'Hadir' : 'Terdaftar',
+                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isAttended ? Colors.blue.shade800 : Colors.green.shade800),
+                                ),
                               ),
                             );
                           },
@@ -535,67 +570,154 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
   // -------------------------------------------------------------
   // CRUD DONASI & VERIFIKASI BANSOS
   // -------------------------------------------------------------
-  void _showAddCampaignDialog() {
+  void _showAddCampaignDialog([Map<String, dynamic>? item]) {
     final messenger = ScaffoldMessenger.of(context);
-    final titleCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    final targetCtrl = TextEditingController(text: '10000000');
+    final titleCtrl = TextEditingController(text: item?['title']?.toString() ?? '');
+    final descCtrl = TextEditingController(text: item?['description']?.toString() ?? '');
+    final initTarget = item != null ? ((double.tryParse(item['target_amount']?.toString() ?? '0') ?? 0).round().toString()) : '10000000';
+    final targetCtrl = TextEditingController(text: initTarget);
+    String campStatus = (item?['status']?.toString().toLowerCase() == 'completed') ? 'completed' : 'active';
 
     _showAnimatedDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Buat Kampanye Donasi & Infaq'),
-        content: SingleChildScrollView(
-          child: Column(
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlg) => AlertDialog(
+          title: Text(item == null ? 'Buat Kampanye Donasi & Infaq' : 'Edit Kampanye Donasi'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Nama Kampanye *')),
+                const SizedBox(height: 10),
+                TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Deskripsi Kebutuhan *')),
+                const SizedBox(height: 10),
+                TextField(controller: targetCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Target Dana (Rp) *')),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: campStatus,
+                  decoration: const InputDecoration(labelText: 'Status Kampanye'),
+                  items: const [
+                    DropdownMenuItem(value: 'active', child: Text('Aktif (Buka Donasi)')),
+                    DropdownMenuItem(value: 'completed', child: Text('Selesai')),
+                  ],
+                  onChanged: (v) => setDlg(() => campStatus = v ?? 'active'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+            ElevatedButton(
+              onPressed: () async {
+                if (titleCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                try {
+                  final target = double.tryParse(targetCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                  final payload = {
+                    'title': titleCtrl.text.trim(),
+                    'description': descCtrl.text.trim(),
+                    'target_amount': target,
+                    'start_date': item?['start_date']?.toString().substring(0, 10) ?? DateTime.now().toIso8601String().substring(0, 10),
+                    'end_date': item?['end_date'],
+                    'status': campStatus,
+                  };
+                  if (item == null) {
+                    await ApiClient().dio.post('/admin/donation-campaigns', data: payload);
+                  } else {
+                    await ApiClient().dio.put('/admin/donation-campaigns/${item['id']}', data: payload);
+                  }
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      SnackBar(content: Text(item == null ? 'Kampanye donasi berhasil ditambahkan.' : 'Kampanye donasi diperbarui.'), backgroundColor: Colors.green),
+                    );
+                    _refreshAllData();
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Gagal menyimpan kampanye donasi.'), backgroundColor: Colors.red),
+                    );
+                  }
+                }
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showEditDonationTxDialog(Map<String, dynamic> don) {
+    final messenger = ScaffoldMessenger.of(context);
+    final rawSt = (don['payment_status'] ?? 'pending').toString().toLowerCase();
+    String donStatus = (rawSt == 'paid' || rawSt == 'success' || rawSt == 'settlement')
+        ? 'success'
+        : ((rawSt == 'cancelled' || rawSt == 'failed' || rawSt == 'expired') ? 'cancelled' : 'pending');
+    final initAmt = ((double.tryParse(don['amount']?.toString() ?? '0') ?? 0).round()).toString();
+    final amtCtrl = TextEditingController(text: initAmt);
+
+    _showAnimatedDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlg) => AlertDialog(
+          title: const Text('Edit Transaksi Donasi'),
+          content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Nama Kampanye *')),
-              const SizedBox(height: 10),
-              TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Deskripsi Kebutuhan *')),
-              const SizedBox(height: 10),
-              TextField(controller: targetCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Target Dana (Rp) *')),
+              TextField(
+                controller: amtCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Nominal Donasi (Rp)'),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: donStatus,
+                decoration: const InputDecoration(labelText: 'Status Pembayaran'),
+                items: const [
+                  DropdownMenuItem(value: 'pending', child: Text('PENDING')),
+                  DropdownMenuItem(value: 'success', child: Text('PAID / LUNAS')),
+                  DropdownMenuItem(value: 'cancelled', child: Text('CANCELLED')),
+                ],
+                onChanged: (v) => setDlg(() => donStatus = v ?? donStatus),
+              ),
             ],
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+            ElevatedButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  final amt = double.tryParse(amtCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                  await ApiClient().dio.put('/admin/donations/${don['id']}', data: {
+                    'amount': amt,
+                    'status': donStatus,
+                  });
+                  if (mounted) {
+                    messenger.showSnackBar(const SnackBar(content: Text('Transaksi donasi diperbarui.'), backgroundColor: Colors.green));
+                    _refreshAllData();
+                  }
+                } catch (_) {
+                  if (mounted) {
+                    messenger.showSnackBar(const SnackBar(content: Text('Gagal memperbarui transaksi donasi.'), backgroundColor: Colors.red));
+                  }
+                }
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
-          ElevatedButton(
-            onPressed: () async {
-              if (titleCtrl.text.trim().isEmpty) return;
-              Navigator.pop(ctx);
-              try {
-                final target = double.tryParse(targetCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-                await ApiClient().dio.post('/admin/donation-campaigns', data: {
-                  'title': titleCtrl.text.trim(),
-                  'description': descCtrl.text.trim(),
-                  'target_amount': target,
-                  'start_date': DateTime.now().toIso8601String().substring(0, 10),
-                  'status': 'active',
-                });
-                if (mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(content: Text('Kampanye donasi berhasil ditambahkan.'), backgroundColor: Colors.green),
-                  );
-                  _refreshAllData();
-                }
-              } catch (_) {
-                if (mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(content: Text('Gagal membuat kampanye donasi.'), backgroundColor: Colors.red),
-                  );
-                }
-              }
-            },
-            child: const Text('Simpan Donasi'),
-          ),
-        ],
       ),
     );
   }
 
   void _showReviewBansosDialog(dynamic app) {
     final messenger = ScaffoldMessenger.of(context);
-    String status = 'approved';
+    final rawSt = (app['status'] ?? 'approved').toString().toLowerCase();
+    String status = (rawSt == 'completed' || rawSt == 'distributed')
+        ? 'distributed'
+        : (['pending', 'approved', 'rejected'].contains(rawSt) ? rawSt : 'approved');
     final notesCtrl = TextEditingController(text: app['notes'] ?? '');
 
     _showAnimatedDialog(
@@ -658,9 +780,10 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                     ),
                     items: const [
+                      DropdownMenuItem(value: 'pending', child: Text('Menunggu')),
                       DropdownMenuItem(value: 'approved', child: Text('Setujui Permohonan')),
+                      DropdownMenuItem(value: 'distributed', child: Text('Selesai Disalurkan')),
                       DropdownMenuItem(value: 'rejected', child: Text('Tolak Permohonan')),
-                      DropdownMenuItem(value: 'distributed', child: Text('Sudah Disalurkan')),
                     ],
                     onChanged: (v) => setDlgState(() => status = v ?? 'approved'),
                   ),
@@ -1275,8 +1398,8 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
               const Text('Program Donasi & Infaq', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ElevatedButton.icon(
                 icon: const Icon(Icons.add, size: 16),
-                label: const Text('Tambah Donasi'),
-                onPressed: _showAddCampaignDialog,
+                label: const Text('Tambah Kampanye'),
+                onPressed: () => _showAddCampaignDialog(),
               ),
             ],
           ),
@@ -1293,25 +1416,97 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                     'Terkumpul: ${CurrencyFormatter.format(camp['collected_amount'])} / Target: ${CurrencyFormatter.format(camp['target_amount'])}',
                     style: const TextStyle(fontSize: 12),
                   ),
-                  trailing: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: isDone ? Colors.grey.shade200 : Colors.green.shade50,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      isDone ? 'Selesai' : 'Aktif',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: isDone ? Colors.grey.shade700 : Colors.green.shade800,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isDone ? Colors.grey.shade200 : Colors.green.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          isDone ? 'Selesai' : 'Aktif',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: isDone ? Colors.grey.shade700 : Colors.green.shade800,
+                          ),
+                        ),
                       ),
-                    ),
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 18, color: AppTheme.primary),
+                        onPressed: () => _showAddCampaignDialog(Map<String, dynamic>.from(camp)),
+                      ),
+                    ],
                   ),
                 ),
               ),
             );
           }),
+          const SizedBox(height: 18),
+          const Text('Daftar Transaksi Donasi Masuk & Invoice', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          if (_donationsList.isEmpty)
+            const Card(child: Padding(padding: EdgeInsets.all(16), child: Center(child: Text('Belum ada transaksi donasi masuk.'))))
+          else
+            ..._donationsList.map((don) {
+              final dMap = Map<String, dynamic>.from(don as Map);
+              final rawSt = (dMap['payment_status'] ?? 'pending').toString().toLowerCase();
+              final isPaid = rawSt == 'paid' || rawSt == 'success' || rawSt == 'settlement';
+              final isCancelled = rawSt == 'cancelled' || rawSt == 'failed' || rawSt == 'expired';
+              final orderId = (dMap['order_id'] ?? dMap['midtrans_order_id'] ?? '').toString();
+              final stColor = isPaid ? Colors.green : (isCancelled ? Colors.red : Colors.orange);
+              final stText = isPaid ? 'PAID' : (isCancelled ? 'CANCELLED' : 'PENDING');
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(dMap['donor_name']?.toString() ?? 'Hamba Allah', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(color: stColor.withOpacity(0.12), borderRadius: BorderRadius.circular(8)),
+                            child: Text(stText, style: TextStyle(color: stColor, fontWeight: FontWeight.bold, fontSize: 11)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text('${dMap['campaign_title'] ?? '-'} • $orderId', style: const TextStyle(fontSize: 11, color: AppTheme.textMuted)),
+                      const SizedBox(height: 4),
+                      Text(CurrencyFormatter.format(dMap['amount'] ?? 0), style: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.primary, fontSize: 14)),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.edit, size: 14),
+                            label: const Text('Edit Nominal / Status', style: TextStyle(fontSize: 11)),
+                            onPressed: () => _showEditDonationTxDialog(dMap),
+                          ),
+                          if (orderId.isNotEmpty)
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.picture_as_pdf, size: 14, color: Colors.indigo),
+                              label: const Text('Invoice PDF', style: TextStyle(fontSize: 11, color: Colors.indigo)),
+                              onPressed: () async {
+                                final uri = Uri.parse('${ApiConstants.baseUrl}/donations/$orderId/invoice');
+                                await launchUrl(uri, mode: LaunchMode.externalApplication);
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
         ],
       ),
     );
@@ -1454,7 +1649,7 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
           else
             ..._socialApplications.map((app) {
               final status = (app['status'] ?? 'pending').toString().toLowerCase();
-              final isMuted = status == 'rejected' || status == 'completed';
+              final isMuted = status == 'rejected' || status == 'completed' || status == 'distributed';
               Color statusColor = Colors.orange;
               String statusLabel = 'Menunggu';
               if (status == 'approved') {
@@ -1465,7 +1660,7 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                 statusLabel = 'Ditolak';
               } else if (status == 'completed' || status == 'distributed') {
                 statusColor = Colors.grey.shade700;
-                statusLabel = 'Selesai';
+                statusLabel = 'Selesai Disalurkan';
               }
 
               return Opacity(
@@ -1726,6 +1921,7 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
     final riceCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
     String asnaf = 'fakir';
+    XFile? proofPhoto;
 
     _showAnimatedDialog(
       context: context,
@@ -1735,6 +1931,7 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nama Mustahik *')),
                 const SizedBox(height: 8),
@@ -1759,6 +1956,24 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                 TextField(controller: riceCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Beras (Kg)')),
                 const SizedBox(height: 8),
                 TextField(controller: notesCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Catatan Penyaluran')),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                  label: Text(proofPhoto == null ? 'Pilih Foto Bukti Penyaluran' : 'Ganti Foto Bukti'),
+                  onPressed: () async {
+                    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1600);
+                    if (picked != null) {
+                      setDlg(() => proofPhoto = picked);
+                    }
+                  },
+                ),
+                if (proofPhoto != null) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(File(proofPhoto!.path), height: 110, width: double.infinity, fit: BoxFit.cover),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1768,7 +1983,7 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
               onPressed: () async {
                 if (nameCtrl.text.trim().isEmpty) return;
                 Navigator.pop(ctx);
-                final form = dio_pkg.FormData.fromMap({
+                final mapData = <String, dynamic>{
                   'mustahik_name': nameCtrl.text.trim(),
                   'asnaf_category': asnaf,
                   'amount': double.tryParse(amountCtrl.text) ?? 0,
@@ -1776,10 +1991,17 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                   'distributed_at': DateTime.now().toIso8601String().substring(0, 10),
                   'officer_name': AuthController.to.user.value?.name ?? 'Amil Masjid BGC',
                   'notes': notesCtrl.text.trim(),
-                });
+                };
+                if (proofPhoto != null) {
+                  mapData['proof_image'] = await dio_pkg.MultipartFile.fromFile(
+                    proofPhoto!.path,
+                    filename: proofPhoto!.name,
+                  );
+                }
+                final form = dio_pkg.FormData.fromMap(mapData);
                 await ApiClient().dio.post('/admin/zakat-distributions', data: form);
                 if (mounted) {
-                  messenger.showSnackBar(const SnackBar(content: Text('Penyaluran zakat & pengeluaran kas tercatat.'), backgroundColor: Colors.green));
+                  messenger.showSnackBar(const SnackBar(content: Text('Penyaluran zakat & bukti foto tercatat.'), backgroundColor: Colors.green));
                   _refreshAllData();
                 }
               },
@@ -1789,6 +2011,26 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
         ),
       ),
     );
+  }
+
+  Future<void> _uploadZakatDistPhoto(int distId) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1600);
+    if (picked == null) return;
+    try {
+      final form = dio_pkg.FormData.fromMap({
+        'proof_image': await dio_pkg.MultipartFile.fromFile(picked.path, filename: picked.name),
+      });
+      await ApiClient().dio.post('/admin/zakat-distributions/$distId/photo', data: form);
+      if (mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('Foto bukti penyaluran zakat berhasil diunggah.'), backgroundColor: Colors.green));
+        _refreshAllData();
+      }
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(const SnackBar(content: Text('Gagal mengunggah foto bukti zakat.'), backgroundColor: Colors.red));
+      }
+    }
   }
 
   // Tab 6: Zakat & Penyaluran
@@ -1810,20 +2052,73 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
             ],
           ),
           const SizedBox(height: 8),
-          ..._zakatDistributions.map((zd) => Card(
-                child: ListTile(
-                  title: Text('${zd['recipient_name'] ?? zd['mustahik_name'] ?? '-'} (${(zd['asnaf_category'] ?? '-').toString().toUpperCase()})',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                  subtitle: Text('${CurrencyFormatter.format(zd['amount'] ?? 0)} • ${zd['distributed_at'] ?? '-'}', style: const TextStyle(fontSize: 12)),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    onPressed: () async {
-                      await ApiClient().dio.delete('/admin/zakat-distributions/${zd['id']}');
-                      _refreshAllData();
-                    },
-                  ),
+          ..._zakatDistributions.map((zd) {
+            final docUrl = ApiConstants.resolveStorageUrl(zd['documentation_url']?.toString());
+            final did = zd['id'] is int ? zd['id'] as int : int.tryParse(zd['id'].toString()) ?? 0;
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${zd['recipient_name'] ?? zd['mustahik_name'] ?? '-'} (${(zd['asnaf_category'] ?? '-').toString().toUpperCase()})',
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${CurrencyFormatter.format(zd['amount'] ?? 0)} • ${zd['distributed_at'] ?? '-'}',
+                                style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Upload / Ganti Foto Bukti',
+                          icon: const Icon(Icons.add_photo_alternate_outlined, color: AppTheme.primary),
+                          onPressed: () => _uploadZakatDistPhoto(did),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.red),
+                          onPressed: () async {
+                            await ApiClient().dio.delete('/admin/zakat-distributions/$did');
+                            _refreshAllData();
+                          },
+                        ),
+                      ],
+                    ),
+                    if ((zd['notes']?.toString() ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(zd['notes'].toString(), style: const TextStyle(fontSize: 12)),
+                    ],
+                    if (docUrl.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.network(
+                          docUrl,
+                          height: 140,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(
+                            height: 60,
+                            child: Center(child: Icon(Icons.broken_image_outlined)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              )),
+              ),
+            );
+          }),
           if (_zakatDistributions.isEmpty) const Text('Belum ada data penyaluran zakat.', style: TextStyle(color: Colors.grey, fontSize: 12)),
           const SizedBox(height: 18),
           const Text('Daftar Pembayar Zakat (Muzakki)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
@@ -2028,8 +2323,8 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
     final confirm = await _showAnimatedDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Akun'),
-        content: Text('Yakin ingin menghapus akun $name?'),
+        title: const Text('Hapus Akun & Seluruh Data'),
+        content: Text('Yakin ingin menghapus akun $name beserta seluruh data aktivitas dan riwayatnya secara permanen?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
           ElevatedButton(
@@ -2132,36 +2427,58 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
     final rid = rep['id'] is int ? rep['id'] as int : int.tryParse(rep['id'].toString()) ?? 0;
     String selectedStatus = rep['status']?.toString() ?? 'open';
     final noteCtrl = TextEditingController(text: rep['notes']?.toString() ?? '');
+    XFile? afterPhoto;
 
     await _showAnimatedDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) => AlertDialog(
-          title: const Text('Update Status Laporan'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedStatus,
-                decoration: const InputDecoration(labelText: 'Status Laporan'),
-                items: const [
-                  DropdownMenuItem(value: 'open', child: Text('Menunggu')),
-                  DropdownMenuItem(value: 'acknowledged', child: Text('Diterima')),
-                  DropdownMenuItem(value: 'in_progress', child: Text('Dikerjakan')),
-                  DropdownMenuItem(value: 'resolved', child: Text('Selesai')),
-                ],
-                onChanged: (v) => setDlgState(() => selectedStatus = v ?? 'open'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Pesan ke Pelapor (opsional)',
-                  hintText: 'Kosongkan untuk pesan otomatis sesuai status',
+          title: const Text('Update Status & Pesan Laporan'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: selectedStatus,
+                  decoration: const InputDecoration(labelText: 'Status Laporan'),
+                  items: const [
+                    DropdownMenuItem(value: 'open', child: Text('Menunggu')),
+                    DropdownMenuItem(value: 'acknowledged', child: Text('Diterima')),
+                    DropdownMenuItem(value: 'in_progress', child: Text('Dikerjakan')),
+                    DropdownMenuItem(value: 'resolved', child: Text('Selesai')),
+                  ],
+                  onChanged: (v) => setDlgState(() => selectedStatus = v ?? 'open'),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Pesan Balasan ke Jamaah',
+                    hintText: 'Tulis tanggapan atau progres perbaikan...',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 18),
+                  label: Text(afterPhoto == null ? 'Upload Foto After (Selesai)' : 'Ganti Foto After'),
+                  onPressed: () async {
+                    final picked = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 82, maxWidth: 1600);
+                    if (picked != null) {
+                      setDlgState(() => afterPhoto = picked);
+                    }
+                  },
+                ),
+                if (afterPhoto != null) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.file(File(afterPhoto!.path), height: 110, width: double.infinity, fit: BoxFit.cover),
+                  ),
+                ],
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
@@ -2171,8 +2488,18 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                 try {
                   final res = await ApiClient().dio.put(
                     '/admin/facility-reports/$rid/status',
-                    data: {'status': selectedStatus, 'notes': noteCtrl.text.trim()},
+                    data: {
+                      'status': selectedStatus,
+                      'notes': noteCtrl.text.trim().isNotEmpty ? noteCtrl.text.trim() : null,
+                    },
                   );
+                  if (afterPhoto != null) {
+                    final form = dio_pkg.FormData.fromMap({
+                      'kind': 'after',
+                      'file': await dio_pkg.MultipartFile.fromFile(afterPhoto!.path, filename: afterPhoto!.name),
+                    });
+                    await ApiClient().dio.post('/facility-reports/$rid/photo', data: form);
+                  }
                   if (mounted) {
                     messenger.showSnackBar(
                       SnackBar(content: Text(res.data['message'] ?? 'Status laporan diperbarui.'), backgroundColor: Colors.green),
@@ -2220,18 +2547,99 @@ class _AdminHubScreenState extends State<AdminHubScreen> with SingleTickerProvid
                 final rep = Map<String, dynamic>.from(_facilityReports[idx] as Map);
                 final st = rep['status']?.toString() ?? 'open';
                 final note = rep['notes']?.toString() ?? '';
+                final beforeUrl = ApiConstants.resolveStorageUrl(rep['image_path']?.toString());
+                final afterUrl = ApiConstants.resolveStorageUrl(rep['after_image_path']?.toString());
                 return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: ListTile(
-                    title: Text(rep['title'] ?? '-', style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                      '${rep['location'] ?? '-'} • Pelapor: ${rep['reporter_name'] ?? '-'}\n'
-                      'Status: ${statusLabel(st)}${note.isNotEmpty ? '\nPesan: $note' : ''}',
-                    ),
-                    isThreeLine: true,
-                    trailing: TextButton(
-                      onPressed: () => _showUpdateReportDialog(rep),
-                      child: const Text('Ubah'),
+                  margin: const EdgeInsets.only(bottom: 12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(rep['title'] ?? '-', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => _showUpdateReportDialog(rep),
+                              icon: const Icon(Icons.edit_outlined, size: 16),
+                              label: const Text('Balas / Ubah'),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          '${rep['location'] ?? '-'} • Pelapor: ${rep['reporter_name'] ?? '-'}',
+                          style: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
+                        ),
+                        if ((rep['description']?.toString() ?? '').isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(rep['description'].toString(), style: const TextStyle(fontSize: 12)),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          'Status: ${statusLabel(st)}${note.isNotEmpty ? '\nPesan ke Jamaah: $note' : ''}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                        ),
+                        if (beforeUrl.isNotEmpty || afterUrl.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              if (beforeUrl.isNotEmpty)
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text('FOTO BEFORE (JAMAAH)', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.grey)),
+                                      const SizedBox(height: 4),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Image.network(
+                                          beforeUrl,
+                                          height: 105,
+                                          width: double.infinity,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => const SizedBox(
+                                            height: 105,
+                                            child: Center(child: Icon(Icons.broken_image_outlined)),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (beforeUrl.isNotEmpty && afterUrl.isNotEmpty) const SizedBox(width: 10),
+                              if (afterUrl.isNotEmpty)
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text('FOTO AFTER (SELESAI)', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppTheme.primary)),
+                                      const SizedBox(height: 4),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Image.network(
+                                          afterUrl,
+                                          height: 105,
+                                          width: double.infinity,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => const SizedBox(
+                                            height: 105,
+                                            child: Center(child: Icon(Icons.broken_image_outlined)),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 6),
+                          const Text('Tanpa foto Before dari jamaah.', style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey)),
+                        ],
+                      ],
                     ),
                   ),
                 );

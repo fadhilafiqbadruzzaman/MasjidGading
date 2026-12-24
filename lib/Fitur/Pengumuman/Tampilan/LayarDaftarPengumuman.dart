@@ -60,10 +60,11 @@ class _AnnouncementListScreenState extends State<AnnouncementListScreen> {
 
   Future<void> _fetchAnnouncements() async {
     try {
-      final response = await ApiClient().dio.get('/announcements');
+      final response = await ApiClient().dio.get('/announcements?per_page=30');
       if (response.data['success'] == true) {
-        final list = response.data['data']['data'] as List? ?? [];
-        if (mounted && list.isNotEmpty) {
+        final raw = response.data['data'];
+        final list = raw is List ? raw : (raw is Map && raw['data'] is List ? raw['data'] as List : const []);
+        if (mounted) {
           final storage = await LocalStorageService.getInstance();
           await storage.saveData(LocalStorageService.keyAnnouncements, list);
           setState(() {
@@ -97,8 +98,7 @@ class _AnnouncementListScreenState extends State<AnnouncementListScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        color: AppTheme.primary,
+      body: TactileRefreshIndicator(
         onRefresh: _fetchAnnouncements,
         child: Column(
           children: [
@@ -183,10 +183,12 @@ class _AnnouncementListScreenState extends State<AnnouncementListScreen> {
                                   );
                                 }
 
-                                return ListView.builder(
-                                  padding: const EdgeInsets.symmetric(vertical: AppTheme.spaceSM),
-                                  itemCount: displayedList.length,
-                                  itemBuilder: (context, index) {
+                                return ExitAnimatedSwitcher(
+                                  child: ListView.builder(
+                                    key: ValueKey<bool>(_showFavoritesOnly),
+                                    padding: const EdgeInsets.symmetric(vertical: AppTheme.spaceSM),
+                                    itemCount: displayedList.length,
+                                    itemBuilder: (context, index) {
                                     final item = displayedList[index];
                                     return StaggeredSlideFade(
                                       index: index,
@@ -221,13 +223,16 @@ class _AnnouncementListScreenState extends State<AnnouncementListScreen> {
                                                 child: Column(
                                                   crossAxisAlignment: CrossAxisAlignment.start,
                                                   children: [
-                                                    Text(
-                                                      item.title,
-                                                      style: Theme.of(context).textTheme.titleSmall!.copyWith(
-                                                        fontWeight: FontWeight.w700,
+                                                    SharedHero(
+                                                      tag: 'ann_title_${item.id}',
+                                                      child: Text(
+                                                        item.title,
+                                                        style: Theme.of(context).textTheme.titleSmall!.copyWith(
+                                                          fontWeight: FontWeight.w700,
+                                                        ),
+                                                        maxLines: 2,
+                                                        overflow: TextOverflow.ellipsis,
                                                       ),
-                                                      maxLines: 2,
-                                                      overflow: TextOverflow.ellipsis,
                                                     ),
                                                     const SizedBox(height: AppTheme.spaceXS),
                                                     Text(
@@ -278,6 +283,7 @@ class _AnnouncementListScreenState extends State<AnnouncementListScreen> {
                                       ),
                                     );
                                   },
+                                  ),
                                 );
                               },
                             ),

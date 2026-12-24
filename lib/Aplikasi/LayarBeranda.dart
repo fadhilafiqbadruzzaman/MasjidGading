@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'Rute/DaftarRute.dart';
 import '../Inti/Jaringan/KlienApi.dart';
+import '../Inti/Konstanta/KonstantaApi.dart';
 import '../Inti/Penyimpanan/LayananPenyimpananLokal.dart';
 import '../Inti/Tema/TemaAplikasi.dart';
 import '../Inti/Utilitas/FormatTanggal.dart';
@@ -13,6 +14,7 @@ import '../Fitur/Pengumuman/Model/ModelPengumuman.dart';
 import '../Fitur/Donasi/Model/ModelKampanyeDonasi.dart';
 import '../Bersama/Pengendali/PengendaliAutentikasi.dart';
 import '../Bersama/Komponen/InteraksiMikro.dart';
+import '../Bersama/Komponen/KartuSalatBerikutnya.dart';
 import '../Bersama/Komponen/KomponenAntarmuka.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -89,7 +91,7 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _fetchHomeData() async {
     try {
       final annRes = await ApiClient().dio.get('/announcements?per_page=5');
-      final donRes = await ApiClient().dio.get('/donation-campaigns?per_page=3');
+      final donRes = await ApiClient().dio.get('/donation-campaigns?per_page=5');
 
       final storage = await LocalStorageService.getInstance();
 
@@ -97,19 +99,13 @@ class _HomeScreenState extends State<HomeScreen>
         setState(() {
           if (annRes.data['success'] == true) {
             final annList = annRes.data['data']['data'] as List? ?? [];
-            if (annList.isNotEmpty) {
-              _announcements = annList.map((e) => AnnouncementModel.fromJson(e)).toList();
-              // Simpan ke storage HP
-              storage.saveData(LocalStorageService.keyAnnouncements, annList);
-            }
+            _announcements = annList.map((e) => AnnouncementModel.fromJson(e)).toList();
+            storage.saveData(LocalStorageService.keyAnnouncements, annList);
           }
           if (donRes.data['success'] == true) {
             final donList = donRes.data['data']['data'] as List? ?? [];
-            if (donList.isNotEmpty) {
-              _campaigns = donList.map((e) => DonationCampaignModel.fromJson(e)).toList();
-              // Simpan ke storage HP
-              storage.saveData(LocalStorageService.keyCampaigns, donList);
-            }
+            _campaigns = donList.map((e) => DonationCampaignModel.fromJson(e)).toList();
+            storage.saveData(LocalStorageService.keyCampaigns, donList);
           }
           _isLoading = false;
           _isOfflineCached = false;
@@ -131,8 +127,7 @@ class _HomeScreenState extends State<HomeScreen>
       final user = authCtrl.user.value;
 
       return Scaffold(
-      body: RefreshIndicator(
-        color: AppTheme.primary,
+      body: TactileRefreshIndicator(
         onRefresh: _fetchHomeData,
         child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -144,54 +139,47 @@ class _HomeScreenState extends State<HomeScreen>
                 child: Container(
                   width: double.infinity,
                   decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [AppTheme.primaryDark, AppTheme.primary],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.only(
-                      bottomLeft: Radius.circular(AppTheme.radiusXL),
-                      bottomRight: Radius.circular(AppTheme.radiusXL),
-                    ),
+                    color: Colors.white,
+                    border: Border(bottom: BorderSide(color: AppTheme.divider, width: 1)),
                   ),
                   padding: EdgeInsets.only(
                     top: padding.top + AppTheme.spaceMD,
                     left: AppTheme.spaceMD,
                     right: AppTheme.spaceMD,
-                    bottom: AppTheme.spaceLG,
+                    bottom: AppTheme.spaceMD,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Top bar
+                      // Top bar (Putih & Hijau Modern)
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Row(
                             children: [
                               Container(
-                                padding: const EdgeInsets.all(AppTheme.spaceSM),
+                                padding: const EdgeInsets.all(AppTheme.spaceSM + 1),
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.15),
-                                  borderRadius: BorderRadius.circular(AppTheme.radiusSM),
+                                  color: AppTheme.primary,
+                                  borderRadius: BorderRadius.circular(AppTheme.radiusMD),
                                 ),
-                                child: const Icon(Icons.mosque_rounded, color: Colors.white, size: 22),
+                                child: const Icon(Icons.mosque_rounded, color: Colors.white, size: 21),
                               ),
-                              const SizedBox(width: AppTheme.spaceSM + 2),
+                              const SizedBox(width: AppTheme.spaceSM + 3),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
                                     'Masjid BGC',
                                     style: Theme.of(context).textTheme.titleLarge!.copyWith(
-                                      color: Colors.white,
+                                      color: AppTheme.primary,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
                                   Text(
                                     'Bukit Gading Cisoka, Tangerang',
                                     style: Theme.of(context).textTheme.labelSmall!.copyWith(
-                                      color: Colors.white.withOpacity(0.75),
+                                      color: AppTheme.textMuted,
                                     ),
                                   ),
                                 ],
@@ -201,36 +189,52 @@ class _HomeScreenState extends State<HomeScreen>
                           if (user != null)
                             BouncyPress(
                               onTap: () => Get.toNamed(AppRoutes.profile),
-                              child: (user.avatar != null && user.avatar!.isNotEmpty)
-                                  ? CircleAvatar(
-                                      radius: 20,
-                                      backgroundImage: NetworkImage(user.avatar!),
-                                    )
-                                  : CircleAvatar(
-                                      radius: 20,
-                                      backgroundColor: Colors.white.withValues(alpha: 0.2),
-                                      child: Text(
-                                        user.name.isNotEmpty ? user.name[0].toUpperCase() : 'U',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 16,
-                                        ),
+                              child: Builder(
+                                builder: (_) {
+                                  final avatarUrl = ApiConstants.resolveStorageUrl(user.avatar);
+                                  final fallback = CircleAvatar(
+                                    radius: 20,
+                                    backgroundColor: AppTheme.softGreen,
+                                    child: Text(
+                                      user.name.isNotEmpty ? user.name[0].toUpperCase() : 'U',
+                                      style: const TextStyle(
+                                        color: AppTheme.primary,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 16,
                                       ),
                                     ),
+                                  );
+                                  if (avatarUrl.isEmpty) return fallback;
+                                  return Container(
+                                    padding: const EdgeInsets.all(1.5),
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: AppTheme.primary, width: 1.5),
+                                    ),
+                                    child: ClipOval(
+                                      child: Image.network(
+                                        avatarUrl,
+                                        width: 38,
+                                        height: 38,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => fallback,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                             )
                           else
                             BouncyPress(
                               onTap: () => Get.toNamed(AppRoutes.login),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: AppTheme.spaceSM + 4,
-                                  vertical: AppTheme.spaceXS + 2,
+                                  horizontal: AppTheme.spaceMD,
+                                  vertical: AppTheme.spaceXS + 3,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.2),
+                                  color: AppTheme.primary,
                                   borderRadius: BorderRadius.circular(AppTheme.radiusFull),
-                                  border: Border.all(color: Colors.white.withOpacity(0.4)),
                                 ),
                                 child: Text(
                                   'Masuk',
@@ -241,41 +245,21 @@ class _HomeScreenState extends State<HomeScreen>
                         ],
                       ),
 
-                      const SizedBox(height: AppTheme.spaceMD + 4),
+                      const SizedBox(height: AppTheme.spaceMD),
 
                       // Greeting
                       Text(
-                        user != null ? 'Assalamu\'alaikum, ${user.name.split(' ').first} 👋' : 'Assalamu\'alaikum, Jamaah 👋',
+                        user != null ? 'Assalamu\'alaikum, ${user.name.split(' ').first}' : 'Assalamu\'alaikum, Jamaah',
                         style: Theme.of(context).textTheme.headlineSmall!.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textDark,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
 
-                      const SizedBox(height: AppTheme.spaceSM),
+                      const SizedBox(height: AppTheme.spaceSM + 4),
 
-                      // Prayer times
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppTheme.spaceMD,
-                          vertical: AppTheme.spaceSM + 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-                          border: Border.all(color: Colors.white.withOpacity(0.2)),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: const [
-                            _PrayerItem('Subuh', '04:24'),
-                            _PrayerItem('Dzuhur', '11:48'),
-                            _PrayerItem('Ashar', '14:58'),
-                            _PrayerItem('Maghrib', '17:54'),
-                            _PrayerItem('Isya', '19:04'),
-                          ],
-                        ),
-                      ),
+                      // Kartu Salat Berikutnya + Countdown Rolling Numbers + Masjid Line-Art
+                      const NextPrayerCard(),
                     ],
                   ),
                 ),
@@ -397,32 +381,22 @@ class _HomeScreenState extends State<HomeScreen>
                     child: Container(
                       padding: const EdgeInsets.all(AppTheme.spaceMD),
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [Colors.amber.shade800, Colors.amber.shade600],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
+                        color: AppTheme.softGreen,
                         borderRadius: BorderRadius.circular(AppTheme.radiusLG),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.amber.shade700.withOpacity(0.35),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
+                        border: Border.all(color: AppTheme.softGreenBorder, width: 1.2),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.shield_rounded, color: Colors.white, size: 18),
+                              const Icon(Icons.shield_rounded, color: AppTheme.primary, size: 18),
                               const SizedBox(width: AppTheme.spaceSM),
                               Text(
                                 user.role == 'super_admin' ? 'AKSES SUPER ADMIN' : 'AKSES ADMIN MASJID',
                                 style: Theme.of(context).textTheme.labelLarge!.copyWith(
-                                  color: Colors.white,
-                                  letterSpacing: 0.8,
+                                  color: AppTheme.primary,
+                                  letterSpacing: 0.6,
                                 ),
                               ),
                             ],
@@ -431,7 +405,7 @@ class _HomeScreenState extends State<HomeScreen>
                           Text(
                             'Kelola warta, kegiatan, donasi, kas, dan verifikasi permohonan bansos.',
                             style: Theme.of(context).textTheme.bodySmall!.copyWith(
-                              color: Colors.white.withOpacity(0.9),
+                              color: AppTheme.textBody,
                               height: 1.5,
                             ),
                           ),
@@ -439,15 +413,6 @@ class _HomeScreenState extends State<HomeScreen>
                           SizedBox(
                             width: double.infinity,
                             child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: Colors.amber.shade800,
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(AppTheme.radiusSM),
-                                ),
-                              ),
                               icon: const Icon(Icons.admin_panel_settings_rounded, size: 18),
                               label: const Text(
                                 'Buka Panel Admin & CRUD',
@@ -510,32 +475,33 @@ class _HomeScreenState extends State<HomeScreen>
                       onTap: () => Get.toNamed(AppRoutes.marbotTasks),
                       child: Container(
                         decoration: BoxDecoration(
-                          color: Colors.orange.shade50,
+                          color: AppTheme.softGreen,
                           borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-                          border: Border.all(color: Colors.orange.shade200),
+                          border: Border.all(color: AppTheme.softGreenBorder),
                         ),
                         child: ListTile(
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: AppTheme.spaceMD,
                             vertical: AppTheme.spaceXS,
                           ),
-                          leading: CircleAvatar(
-                            backgroundColor: Colors.orange.shade100,
-                            child: const Icon(Icons.build_rounded, color: Colors.orange),
+                          leading: const CircleAvatar(
+                            backgroundColor: AppTheme.primary,
+                            child: Icon(Icons.build_rounded, color: Colors.white, size: 19),
                           ),
                           title: Text(
                             'Operasional Marbot',
                             style: Theme.of(context).textTheme.titleSmall!.copyWith(
-                              color: Colors.orange.shade800,
+                              color: AppTheme.primary,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                           subtitle: Text(
                             'Lihat tugas pemeliharaan & lapor fasilitas',
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
-                          trailing: Icon(
+                          trailing: const Icon(
                             Icons.chevron_right_rounded,
-                            color: Colors.orange.shade600,
+                            color: AppTheme.primary,
                           ),
                         ),
                       ),
@@ -631,13 +597,16 @@ class _HomeScreenState extends State<HomeScreen>
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      item.title,
-                                      style: Theme.of(context).textTheme.titleSmall!.copyWith(
-                                        fontWeight: FontWeight.w700,
+                                    SharedHero(
+                                      tag: 'ann_title_${item.id}',
+                                      child: Text(
+                                        item.title,
+                                        style: Theme.of(context).textTheme.titleSmall!.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
@@ -752,10 +721,13 @@ class _HomeScreenState extends State<HomeScreen>
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                camp.title,
-                                style: Theme.of(context).textTheme.titleMedium!.copyWith(
-                                  fontWeight: FontWeight.w700,
+                              SharedHero(
+                                tag: 'camp_title_${camp.id}',
+                                child: Text(
+                                  camp.title,
+                                  style: Theme.of(context).textTheme.titleMedium!.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                               const SizedBox(height: AppTheme.spaceSM),
@@ -812,11 +784,13 @@ class _HomeScreenState extends State<HomeScreen>
                               SizedBox(
                                 width: double.infinity,
                                 child: ElevatedButton(
-                                  onPressed: () {
-                                    HapticFeedback.lightImpact();
-                                    Get.toNamed(AppRoutes.donate, arguments: camp);
-                                  },
-                                  child: const Text('Salurkan Donasi'),
+                                  onPressed: camp.isCompleted
+                                      ? null
+                                      : () {
+                                          HapticFeedback.lightImpact();
+                                          Get.toNamed(AppRoutes.donate, arguments: camp);
+                                        },
+                                  child: Text(camp.isCompleted ? 'Kampanye Selesai' : 'Salurkan Donasi'),
                                 ),
                               ),
                             ],
@@ -841,67 +815,107 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildQuickAccessGrid(BuildContext context, dynamic user) {
-    final size = MediaQuery.of(context).size;
-    final crossAxisCount = size.width < 360 ? 3 : 4;
-
     final items = [
       if (user != null && user.isAdmin)
-        _QuickItem(Icons.admin_panel_settings_rounded, 'Kelola', '/admin-hub', Colors.amber.shade700),
-      _QuickItem(Icons.campaign_rounded, 'Pengumuman', '/announcements', Colors.teal.shade600),
-      _QuickItem(Icons.event_rounded, 'Kegiatan', '/events', Colors.indigo.shade500),
-      _QuickItem(Icons.favorite_rounded, 'Donasi', '/donations', Colors.red.shade500),
-      _QuickItem(Icons.account_balance_wallet_rounded, 'Keuangan', '/finance', Colors.teal.shade700),
-      _QuickItem(Icons.build_rounded, 'Lapor Kerusakan', '/facility-report', Colors.orange.shade700),
-      _QuickItem(Icons.volunteer_activism_rounded, 'Zakat', '/zakat', Colors.amber.shade800),
-      _QuickItem(Icons.pets_rounded, 'Qurban', '/qurban', Colors.brown.shade600),
-      _QuickItem(Icons.handshake_rounded, 'Bansos', '/social', Colors.green.shade700),
+        const _QuickItem(Icons.admin_panel_settings_rounded, 'Kelola', '/admin-hub', AppTheme.primary),
+      const _QuickItem(Icons.campaign_rounded, 'Pengumuman', '/announcements', AppTheme.primary),
+      const _QuickItem(Icons.event_rounded, 'Kegiatan', '/events', AppTheme.primary),
+      const _QuickItem(Icons.favorite_rounded, 'Donasi', '/donations', AppTheme.primary),
+      const _QuickItem(Icons.account_balance_wallet_rounded, 'Keuangan', '/finance', AppTheme.primary),
+      const _QuickItem(Icons.build_rounded, 'Lapor Kerusakan', '/facility-report', AppTheme.primary),
+      const _QuickItem(Icons.volunteer_activism_rounded, 'Zakat', '/zakat', AppTheme.primary),
+      const _QuickItem(Icons.pets_rounded, 'Qurban', '/qurban', AppTheme.primary),
+      const _QuickItem(Icons.handshake_rounded, 'Bansos', '/social', AppTheme.primary),
     ];
 
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
-        mainAxisSpacing: AppTheme.spaceSM,
-        crossAxisSpacing: AppTheme.spaceSM,
-        childAspectRatio: 0.9,
-      ),
-      itemCount: items.length,
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return StaggeredSlideFade(
-          index: index,
-          child: BouncyPress(
-            onTap: () {
-              HapticFeedback.selectionClick();
-              Get.toNamed(item.route);
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 52,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: item.color.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(AppTheme.radiusMD),
-                  ),
-                  child: Icon(item.icon, color: item.color, size: 24),
-                ),
-                const SizedBox(height: AppTheme.spaceXS),
-                Text(
-                  item.label,
-                  style: Theme.of(context).textTheme.labelSmall!.copyWith(
-                    color: AppTheme.textBody,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  textAlign: TextAlign.center,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.35);
+
+        final int crossAxisCount;
+        final double iconBoxSize;
+        final double iconSize;
+        final double fontSize;
+
+        if (w < 330) {
+          // HP layar kecil / sempit
+          crossAxisCount = 3;
+          iconBoxSize = 46;
+          iconSize = 22;
+          fontSize = 11;
+        } else if (w < 480) {
+          // HP standar portrait
+          crossAxisCount = 4;
+          iconBoxSize = 52;
+          iconSize = 24;
+          fontSize = 11.5;
+        } else if (w < 700) {
+          // HP besar / foldable / landscape
+          crossAxisCount = 5;
+          iconBoxSize = 54;
+          iconSize = 25;
+          fontSize = 12;
+        } else {
+          // Tablet / layar lebar
+          crossAxisCount = (w / 110).floor().clamp(6, items.length);
+          iconBoxSize = 58;
+          iconSize = 26;
+          fontSize = 12.5;
+        }
+
+        // Hitung tinggi sel presisi agar tidak pernah overflow pada semua skala font HP
+        final double mainAxisExtent = iconBoxSize + AppTheme.spaceXS + (fontSize * textScale * 2.8) + 8;
+
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            mainAxisSpacing: AppTheme.spaceSM,
+            crossAxisSpacing: AppTheme.spaceSM,
+            mainAxisExtent: mainAxisExtent,
           ),
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return StaggeredSlideFade(
+              index: index,
+              child: BouncyPress(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Get.toNamed(item.route);
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: iconBoxSize,
+                      height: iconBoxSize,
+                      decoration: BoxDecoration(
+                        color: AppTheme.softGreen,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMD),
+                        border: Border.all(color: AppTheme.softGreenBorder, width: 1.1),
+                      ),
+                      child: Icon(item.icon, color: AppTheme.primary, size: iconSize),
+                    ),
+                    const SizedBox(height: AppTheme.spaceXS),
+                    Text(
+                      item.label,
+                      style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                        fontSize: fontSize,
+                        color: AppTheme.textBody,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -914,38 +928,4 @@ class _QuickItem {
   final String route;
   final Color color;
   const _QuickItem(this.icon, this.label, this.route, this.color);
-}
-
-class _PrayerItem extends StatelessWidget {
-  final String name;
-  final String time;
-
-  const _PrayerItem(this.name, this.time);
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          name,
-          style: TextStyle(
-            color: Colors.white.withOpacity(0.78),
-            fontSize: 10,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.3,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          time,
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w700,
-            fontSize: 13,
-          ),
-        ),
-      ],
-    );
-  }
 }

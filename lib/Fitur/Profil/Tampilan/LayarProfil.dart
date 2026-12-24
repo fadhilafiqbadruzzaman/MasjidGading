@@ -254,12 +254,14 @@ class ProfileScreen extends StatelessWidget {
 
   Future<void> _saveAvatar(BuildContext context, UserModel user, String avatarUrl) async {
     try {
-      final res = await ApiClient().dio.post('/profile/avatar', data: {
-        'avatar_url': avatarUrl,
+      final res = await ApiClient().dio.put('/profile', data: {
+        'avatar': avatarUrl,
       });
 
       if (res.data['success'] == true) {
-        final updatedUser = user.copyWith(avatar: avatarUrl);
+        final updatedUser = res.data['data'] is Map<String, dynamic>
+            ? UserModel.fromJson(res.data['data'] as Map<String, dynamic>)
+            : user.copyWith(avatar: avatarUrl);
         await AuthController.to.updateUser(updatedUser);
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -572,11 +574,34 @@ class ProfileScreen extends StatelessWidget {
                         onTap: () => Get.toNamed(AppRoutes.myDonations),
                       ),
                       const Divider(height: 1, indent: AppTheme.spaceLG + AppTheme.spaceXXL),
+                      if (user.isMarbot || user.isAdmin) ...[
+                        _NavTile(
+                          icon: Icons.assignment_turned_in_outlined,
+                          title: 'Daftar Tugas Marbot',
+                          subtitle: 'Pantau dan perbarui status tugas pemeliharaan masjid',
+                          onTap: () => Get.toNamed(AppRoutes.marbotTasks),
+                        ),
+                        const Divider(height: 1, indent: AppTheme.spaceLG + AppTheme.spaceXXL),
+                      ],
                       _NavTile(
                         icon: Icons.rice_bowl_outlined,
-                        title: 'Riwayat Zakat & Qurban',
-                        subtitle: 'Lihat status pembayaran Zakat & Qurban Anda',
+                        title: 'Riwayat Zakat Saya',
+                        subtitle: 'Lihat status pembayaran & invoice zakat Anda',
                         onTap: () => Get.toNamed(AppRoutes.zakat),
+                      ),
+                      const Divider(height: 1, indent: AppTheme.spaceLG + AppTheme.spaceXXL),
+                      _NavTile(
+                        icon: Icons.pets_outlined,
+                        title: 'Riwayat Qurban Saya',
+                        subtitle: 'Lihat pendaftaran, kuota & invoice qurban Anda',
+                        onTap: () => Get.toNamed(AppRoutes.qurban),
+                      ),
+                      const Divider(height: 1, indent: AppTheme.spaceLG + AppTheme.spaceXXL),
+                      _NavTile(
+                        icon: Icons.volunteer_activism_outlined,
+                        title: 'Riwayat Pengajuan Bansos',
+                        subtitle: 'Pantau status permohonan bantuan sosial Anda',
+                        onTap: () => Get.toNamed(AppRoutes.social),
                       ),
                       const Divider(height: 1, indent: AppTheme.spaceLG + AppTheme.spaceXXL),
                       _NavTile(

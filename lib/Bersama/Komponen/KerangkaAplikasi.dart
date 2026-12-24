@@ -1,7 +1,9 @@
-// Kerangka utama halaman dengan bottom navigation bar untuk tab inti.
+// Kerangka utama halaman dengan Morphing White & Green Bottom Navigation Bar.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../Aplikasi/LayarBeranda.dart';
+import '../../Aplikasi/Rute/DaftarRute.dart';
 import '../../Inti/Tema/TemaAplikasi.dart';
 import '../../Fitur/Pengumuman/Tampilan/LayarDaftarPengumuman.dart';
 import '../../Fitur/Donasi/Tampilan/LayarDaftarKampanyeDonasi.dart';
@@ -9,6 +11,7 @@ import '../../Fitur/Kegiatan/Tampilan/LayarDaftarKegiatan.dart';
 import '../../Fitur/Profil/Tampilan/LayarProfil.dart';
 import '../Pengendali/PengendaliAutentikasi.dart';
 import '../Pengendali/PengendaliNavigasi.dart';
+import 'InteraksiMikro.dart';
 
 class AppScaffold extends StatelessWidget {
   const AppScaffold({super.key});
@@ -28,6 +31,13 @@ class AppScaffold extends StatelessWidget {
 
     return Obx(() {
       final user = authCtrl.user.value;
+      if (user != null && authCtrl.needsProfileCompletion(user)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (Get.currentRoute != AppRoutes.completeProfile) {
+            Get.offAllNamed(AppRoutes.completeProfile);
+          }
+        });
+      }
       final isAdmin = user?.isAdmin == true;
       final isMarbot = user?.isMarbot == true;
       final selectedIndex = navCtrl.currentIndex.value;
@@ -50,6 +60,14 @@ class AppScaffold extends StatelessWidget {
               ? Icons.build_rounded
               : Icons.person_rounded;
 
+      final navSpecs = <({IconData icon, IconData activeIcon, String label})>[
+        (icon: Icons.home_outlined, activeIcon: Icons.home_rounded, label: 'Beranda'),
+        (icon: Icons.campaign_outlined, activeIcon: Icons.campaign_rounded, label: 'Warta'),
+        (icon: Icons.event_outlined, activeIcon: Icons.event_rounded, label: 'Kegiatan'),
+        (icon: Icons.favorite_outline_rounded, activeIcon: Icons.favorite_rounded, label: 'Donasi'),
+        (icon: lastIcon, activeIcon: lastSelectedIcon, label: lastLabel),
+      ];
+
       final bodyStack = IndexedStack(
         index: selectedIndex,
         children: _tabs,
@@ -57,20 +75,20 @@ class AppScaffold extends StatelessWidget {
 
       if (isDesktop) {
         return Scaffold(
-          backgroundColor: const Color(0xFFF3F6F4),
+          backgroundColor: Colors.white,
           body: Row(
             children: [
               NavigationRail(
                 selectedIndex: selectedIndex,
                 extended: width >= 1100,
                 backgroundColor: Colors.white,
-                indicatorColor: AppTheme.primary.withValues(alpha: 0.14),
+                indicatorColor: AppTheme.softGreen,
                 selectedIconTheme: const IconThemeData(color: AppTheme.primary),
                 selectedLabelTextStyle: const TextStyle(
                   color: AppTheme.primary,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
                 ),
-                onDestinationSelected: (idx) => navCtrl.onItemTapped(idx, isAdmin),
+                onDestinationSelected: (idx) => navCtrl.onItemTapped(idx, isAdmin, isMarbot: isMarbot),
                 leading: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
                   child: Row(
@@ -99,31 +117,12 @@ class AppScaffold extends StatelessWidget {
                   ),
                 ),
                 destinations: [
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.home_outlined),
-                    selectedIcon: Icon(Icons.home_rounded),
-                    label: Text('Beranda'),
-                  ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.campaign_outlined),
-                    selectedIcon: Icon(Icons.campaign_rounded),
-                    label: Text('Warta'),
-                  ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.event_outlined),
-                    selectedIcon: Icon(Icons.event_rounded),
-                    label: Text('Kegiatan'),
-                  ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.favorite_outline_rounded),
-                    selectedIcon: Icon(Icons.favorite_rounded),
-                    label: Text('Donasi'),
-                  ),
-                  NavigationRailDestination(
-                    icon: Icon(lastIcon),
-                    selectedIcon: Icon(lastSelectedIcon),
-                    label: Text(lastLabel),
-                  ),
+                  for (final spec in navSpecs)
+                    NavigationRailDestination(
+                      icon: Icon(spec.icon),
+                      selectedIcon: Icon(spec.activeIcon),
+                      label: Text(spec.label),
+                    ),
                 ],
               ),
               const VerticalDivider(width: 1, thickness: 1),
@@ -141,63 +140,63 @@ class AppScaffold extends StatelessWidget {
       }
 
       return Scaffold(
+        backgroundColor: Colors.white,
         body: bodyStack,
         bottomNavigationBar: Container(
-          decoration: BoxDecoration(
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.08),
-                blurRadius: 12,
-                offset: const Offset(0, -2),
-              ),
-            ],
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            border: Border(top: BorderSide(color: AppTheme.divider, width: 1.1)),
           ),
-          child: NavigationBar(
-            selectedIndex: selectedIndex,
-            onDestinationSelected: (idx) => navCtrl.onItemTapped(idx, isAdmin),
-            animationDuration: AppTheme.durationNormal,
-            height: 64,
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            destinations: [
-              const NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home_rounded),
-                label: 'Beranda',
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: List.generate(navSpecs.length, (idx) {
+                  final spec = navSpecs[idx];
+                  final isSelected = selectedIndex == idx;
+                  return Expanded(
+                    child: BouncyPress(
+                      scaleFactor: 0.93,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        navCtrl.onItemTapped(idx, isAdmin, isMarbot: isMarbot);
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MorphContainer(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isSelected ? 16 : 10,
+                              vertical: 5,
+                            ),
+                            color: isSelected ? AppTheme.primary : Colors.transparent,
+                            borderRadius: BorderRadius.circular(isSelected ? 20 : 12),
+                            child: Icon(
+                              isSelected ? spec.activeIcon : spec.icon,
+                              size: 21,
+                              color: isSelected ? Colors.white : AppTheme.textMuted,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            spec.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
+                              color: isSelected ? AppTheme.primary : AppTheme.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
               ),
-              const NavigationDestination(
-                icon: Icon(Icons.campaign_outlined),
-                selectedIcon: Icon(Icons.campaign_rounded),
-                label: 'Warta',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.event_outlined),
-                selectedIcon: Icon(Icons.event_rounded),
-                label: 'Kegiatan',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.favorite_outline_rounded),
-                selectedIcon: Icon(Icons.favorite_rounded),
-                label: 'Donasi',
-              ),
-              if (isAdmin)
-                const NavigationDestination(
-                  icon: Icon(Icons.admin_panel_settings_outlined),
-                  selectedIcon: Icon(Icons.admin_panel_settings_rounded),
-                  label: 'Kelola',
-                )
-              else if (isMarbot)
-                const NavigationDestination(
-                  icon: Icon(Icons.build_outlined),
-                  selectedIcon: Icon(Icons.build_rounded),
-                  label: 'Marbot',
-                )
-              else
-                const NavigationDestination(
-                  icon: Icon(Icons.person_outline_rounded),
-                  selectedIcon: Icon(Icons.person_rounded),
-                  label: 'Profil',
-                ),
-            ],
+            ),
           ),
         ),
       );

@@ -20,8 +20,8 @@ import requests as http_requests
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 from .Autentikasi import create_access_token, get_current_user, hash_password, verify_password
-from .Konfigurasi import APP_NAME, GOOGLE_CLIENT_ID, JWT_ALGORITHM, JWT_SECRET_KEY, MIDTRANS_SERVER_KEY
-from .BasisData import get_db
+from .Konfigurasi import APP_NAME, CORS_ALLOW_ORIGINS, GOOGLE_CLIENT_ID, JWT_ALGORITHM, JWT_SECRET_KEY, MIDTRANS_SERVER_KEY
+from .BasisData import SessionLocal, get_db
 
 app = FastAPI(
     title=APP_NAME,
@@ -36,13 +36,43 @@ for _sub in ("avatars", "reports", "zakat", "programs"):
     os.makedirs(os.path.join(STORAGE_DIR, _sub), exist_ok=True)
 app.mount("/storage", StaticFiles(directory=STORAGE_DIR), name="storage")
 
+
+def _dep_super_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    if current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    return current_user
+
+
+def _dep_admin_or_marbot(current_user: dict = Depends(get_current_user)) -> dict:
+    if current_user.get("role") not in ("super_admin", "marbot"):
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    return current_user
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_credentials="*" not in CORS_ALLOW_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+def _ensure_runtime_schema():
+    db = SessionLocal()
+    try:
+        for ddl in (
+            "ALTER TABLE PendaftaranKegiatan MODIFY COLUMN status ENUM('registered','attended','cancelled') NOT NULL DEFAULT 'registered'",
+            "ALTER TABLE PengajuanSosial MODIFY COLUMN status ENUM('pending','approved','rejected','distributed') NOT NULL DEFAULT 'pending'",
+            "UPDATE Donasi SET midtrans_order_id = CONCAT('DON-MANUAL-', id) WHERE midtrans_order_id IS NULL OR TRIM(midtrans_order_id) = ''",
+        ):
+            try:
+                db.execute(text(ddl))
+                db.commit()
+            except Exception:
+                db.rollback()
+    finally:
+        db.close()
 
 
 @app.exception_handler(HTTPException)
@@ -58,11 +88,13 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
 
 @app.exception_handler(Exception)
 async def custom_unhandled_exception_handler(request: Request, exc: Exception):
+    import traceback
+    traceback.print_exc()
     return JSONResponse(
         status_code=500,
         content={
             "success": False,
-            "message": f"Terjadi kesalahan server: {str(exc)}",
+            "message": "Terjadi kesalahan internal pada server. Silakan coba beberapa saat lagi.",
         },
     )
 
@@ -196,7 +228,7 @@ class TaskAdminRequest(BaseModel):
     description: str
     location: Optional[str] = None
     priority: str = "medium"
-    assigned_to: int
+    assigned_to: Optional[int] = None
     due_date: Optional[str] = None
 
 class UserRoleAdminRequest(BaseModel):
@@ -348,7 +380,7 @@ def _is_profile_incomplete(user_row) -> bool:
 
 def _validation_error(errors: dict, message: str = "Data pendaftaran belum valid."):
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={"success": False, "message": message, "errors": errors},
     )
 
@@ -443,7 +475,7 @@ def _verify_google_credentials(body: GoogleAuthRequest) -> dict:
     """Verifikasi id_token (mobile) atau access_token (web) ke Google."""
     if not body.id_token and not body.access_token:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Token Google (id_token atau access_token) wajib diisi.",
         )
 
@@ -714,7 +746,7 @@ def link_google_account(body: GoogleLinkRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Akun Anda dinonaktifkan.")
     if not row["password"]:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Akun ini tidak memiliki kata sandi manual.",
         )
     if not verify_password(body.password, row["password"]):
@@ -836,14 +868,14 @@ async def upload_profile_avatar(
     ext = os.path.splitext(photo.filename or "")[1].lower()
     if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Format gambar harus JPG, PNG, WEBP, atau GIF.",
         )
 
     content = await photo.read()
     if len(content) > 5 * 1024 * 1024:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Ukuran gambar maksimal 5 MB.",
         )
 
@@ -901,12 +933,40 @@ def show_announcement(announcement_id: int, db: Session = Depends(get_db)):
     return ok(dict(row))
 
 
+def _optional_user_id(request: Request) -> Optional[int]:
+    auth = (request.headers.get("authorization") or "").strip()
+    if not auth.lower().startswith("bearer "):
+        return None
+    tok = auth[7:].strip()
+    if not tok:
+        return None
+    try:
+        payload = jwt.decode(tok, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        sub = payload.get("sub")
+        return int(sub) if sub is not None else None
+    except Exception:
+        return None
+
+
 @api.get("/events")
 def list_events(
+    request: Request,
     per_page: int = Query(15, ge=1, le=100),
     include_past: bool = Query(False),
     db: Session = Depends(get_db),
 ):
+    uid = _optional_user_id(request)
+    registered_ids: set[int] = set()
+    if uid:
+        reg_rows = db.execute(
+            text(
+                "SELECT event_id FROM PendaftaranKegiatan "
+                "WHERE user_id = :uid AND status != 'cancelled'"
+            ),
+            {"uid": uid},
+        ).fetchall()
+        registered_ids = {int(r[0]) for r in reg_rows}
+
     rows = db.execute(
         text(
             "SELECT e.id, e.title, e.description, e.location, e.event_date, "
@@ -914,7 +974,7 @@ def list_events(
             "e.organizer, e.capacity, e.before_image_path, e.after_image_path, "
             "CASE WHEN TIMESTAMP(e.event_date, COALESCE(e.event_time, '23:59:59')) < NOW() THEN 0 ELSE e.is_registration_open END AS is_registration_open, "
             "CASE WHEN TIMESTAMP(e.event_date, COALESCE(e.event_time, '23:59:59')) < NOW() AND e.status IN ('planned','ongoing') THEN 'completed' ELSE e.status END AS status, "
-            "(SELECT COUNT(*) FROM PendaftaranKegiatan er WHERE er.event_id = e.id AND er.status = 'registered') AS active_registrations_count "
+            "(SELECT COUNT(*) FROM PendaftaranKegiatan er WHERE er.event_id = e.id AND er.status IN ('registered', 'attended')) AS active_registrations_count "
             "FROM Kegiatan e WHERE e.deleted_at IS NULL ORDER BY e.event_date DESC, e.id DESC LIMIT :limit"
         ),
         {"limit": per_page},
@@ -925,6 +985,7 @@ def list_events(
         is_full = d["capacity"] is not None and int(d["active_registrations_count"] or 0) >= int(d["capacity"])
         is_done = d["status"] in ("completed", "cancelled") or is_full
         d["is_completed"] = bool(is_done)
+        d["is_registered"] = int(d["id"]) in registered_ids
         if not include_past and is_done:
             continue
         items.append(d)
@@ -932,19 +993,34 @@ def list_events(
 
 
 @api.get("/events/{event_id}")
-def show_event(event_id: int, db: Session = Depends(get_db)):
+def show_event(event_id: int, request: Request, db: Session = Depends(get_db)):
     row = db.execute(
         text(
-            "SELECT id, title, description, location, event_date, "
-            "TIME_FORMAT(event_time, '%H:%i:%s') AS event_time, "
-            "organizer, capacity, is_registration_open, status "
-            "FROM Kegiatan WHERE id = :id AND deleted_at IS NULL"
+            "SELECT e.id, e.title, e.description, e.location, e.event_date, "
+            "TIME_FORMAT(e.event_time, '%H:%i:%s') AS event_time, "
+            "e.organizer, e.capacity, e.is_registration_open, e.status, e.before_image_path, e.after_image_path, "
+            "(SELECT COUNT(*) FROM PendaftaranKegiatan er WHERE er.event_id = e.id AND er.status IN ('registered', 'attended')) AS active_registrations_count "
+            "FROM Kegiatan e WHERE e.id = :id AND e.deleted_at IS NULL"
         ),
         {"id": event_id},
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Kegiatan tidak ditemukan.")
-    return ok(dict(row))
+    d = dict(row)
+    uid = _optional_user_id(request)
+    is_reg = False
+    if uid:
+        is_reg = bool(
+            db.execute(
+                text(
+                    "SELECT 1 FROM PendaftaranKegiatan "
+                    "WHERE event_id = :eid AND user_id = :uid AND status != 'cancelled' LIMIT 1"
+                ),
+                {"eid": event_id, "uid": uid},
+            ).first()
+        )
+    d["is_registered"] = is_reg
+    return ok(d)
 
 
 @api.post("/events/{event_id}/register")
@@ -954,16 +1030,18 @@ def register_event(
     db: Session = Depends(get_db),
 ):
     event = db.execute(
-        text("SELECT id, is_registration_open, capacity FROM Kegiatan WHERE id = :id AND deleted_at IS NULL"),
+        text("SELECT id, status, is_registration_open, capacity FROM Kegiatan WHERE id = :id AND deleted_at IS NULL"),
         {"id": event_id},
     ).mappings().first()
     if not event:
         raise HTTPException(status_code=404, detail="Kegiatan tidak ditemukan.")
+    if str(event.get("status") or "").lower() in ("cancelled", "completed"):
+        raise HTTPException(status_code=422, detail="Pendaftaran ditutup karena kegiatan telah selesai atau dibatalkan.")
     if not event["is_registration_open"]:
         raise HTTPException(status_code=422, detail="Pendaftaran kegiatan belum dibuka atau sudah ditutup.")
 
     active_count = db.execute(
-        text("SELECT COUNT(*) FROM PendaftaranKegiatan WHERE event_id = :eid AND status = 'registered'"),
+        text("SELECT COUNT(*) FROM PendaftaranKegiatan WHERE event_id = :eid AND status IN ('registered', 'attended')"),
         {"eid": event_id},
     ).scalar() or 0
     if event["capacity"] is not None and active_count >= int(event["capacity"]):
@@ -1011,23 +1089,154 @@ def list_campaigns(
 ):
     rows = db.execute(
         text(
-            "SELECT id, title, description, target_amount, collected_amount, start_date, end_date, image_path, "
-            "before_image_path, after_image_path, admin_id, created_at, updated_at, "
-            "CASE WHEN (end_date IS NOT NULL AND end_date < CURDATE()) OR collected_amount >= target_amount THEN 'completed' ELSE status END AS status "
-            "FROM KampanyeDonasi WHERE deleted_at IS NULL "
-            "ORDER BY id DESC LIMIT :limit"
+            "SELECT c.id, c.title, c.description, c.target_amount, c.collected_amount, c.start_date, c.end_date, c.image_path, "
+            "c.before_image_path, c.after_image_path, c.admin_id, c.created_at, c.updated_at, "
+            "CASE WHEN (c.end_date IS NOT NULL AND c.end_date < CURDATE()) OR c.collected_amount >= c.target_amount THEN 'completed' ELSE c.status END AS status, "
+            "COALESCE((SELECT SUM(r.amount_used) FROM RealisasiProgram r JOIN AlokasiProgram a ON a.id = r.allocation_id WHERE a.campaign_id = c.id), 0) AS disbursed_amount "
+            "FROM KampanyeDonasi c WHERE c.deleted_at IS NULL "
+            "ORDER BY c.id DESC LIMIT :limit"
         ),
         {"limit": per_page},
     ).mappings().all()
     items = []
     for r in rows:
         d = dict(r)
-        is_done = d["status"] != "active" or float(d["collected_amount"] or 0) >= float(d["target_amount"] or 1)
+        collected = float(d.get("collected_amount") or 0)
+        disbursed = float(d.get("disbursed_amount") or 0)
+        d["disbursed_amount"] = disbursed
+        d["remaining_amount"] = max(0.0, collected - disbursed)
+        is_done = d["status"] != "active" or collected >= float(d["target_amount"] or 1)
         d["is_completed"] = bool(is_done)
         if not include_completed and is_done:
             continue
         items.append(d)
     return ok({"data": items})
+
+
+@api.get("/campaign-distributions")
+def list_campaign_distributions(
+    campaign_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+):
+    where = "WHERE a.campaign_id = :cid" if campaign_id else ""
+    params = {"cid": campaign_id} if campaign_id else {}
+    rows = db.execute(
+        text(
+            f"SELECT r.id, r.allocation_id, a.campaign_id, c.title AS campaign_title, "
+            f"r.description, r.amount_used, r.realization_date, r.notes, r.created_at "
+            f"FROM RealisasiProgram r "
+            f"JOIN AlokasiProgram a ON a.id = r.allocation_id "
+            f"LEFT JOIN KampanyeDonasi c ON c.id = a.campaign_id "
+            f"{where} ORDER BY r.realization_date DESC, r.id DESC LIMIT 100"
+        ),
+        params,
+    ).mappings().all()
+    return ok([dict(r) for r in rows])
+
+
+@api.post("/admin/campaign-distributions", dependencies=[Depends(_dep_super_admin)])
+def admin_create_campaign_distribution(
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    cid = int(payload.get("campaign_id") or 0)
+    try:
+        amount_used = float(payload.get("amount_used") or 0)
+    except (TypeError, ValueError):
+        amount_used = 0.0
+    desc = str(payload.get("description") or "").strip()
+    notes = str(payload.get("notes") or "").strip() or None
+    rdate = _normalize_date_str(payload.get("realization_date")) or datetime.now().strftime("%Y-%m-%d")
+
+    if cid <= 0:
+        raise HTTPException(status_code=422, detail="Kampanye donasi wajib dipilih.")
+    if amount_used <= 0:
+        raise HTTPException(status_code=422, detail="Nominal penyaluran harus lebih dari Rp 0.")
+    if not desc:
+        raise HTTPException(status_code=422, detail="Keterangan penyaluran wajib diisi.")
+
+    camp = db.execute(
+        text("SELECT id, title, description, collected_amount FROM KampanyeDonasi WHERE id = :id AND deleted_at IS NULL LIMIT 1"),
+        {"id": cid},
+    ).mappings().first()
+    if not camp:
+        raise HTTPException(status_code=404, detail="Kampanye donasi tidak ditemukan.")
+
+    collected = float(camp["collected_amount"] or 0)
+    already_used = float(
+        db.execute(
+            text(
+                "SELECT COALESCE(SUM(r.amount_used), 0) FROM RealisasiProgram r "
+                "JOIN AlokasiProgram a ON a.id = r.allocation_id WHERE a.campaign_id = :cid"
+            ),
+            {"cid": cid},
+        ).scalar()
+        or 0
+    )
+    remaining = max(0.0, collected - already_used)
+    if amount_used > remaining + 0.01:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Nominal penyaluran (Rp {amount_used:,.0f}) melebihi sisa dana kampanye (Rp {remaining:,.0f}).",
+        )
+
+    now = datetime.utcnow()
+    alloc = db.execute(
+        text("SELECT id FROM AlokasiProgram WHERE campaign_id = :cid ORDER BY id ASC LIMIT 1"),
+        {"cid": cid},
+    ).mappings().first()
+    if alloc:
+        alloc_id = int(alloc["id"])
+        db.execute(
+            text("UPDATE AlokasiProgram SET total_allocated = :tot, updated_at = :now WHERE id = :id"),
+            {"tot": collected, "now": now, "id": alloc_id},
+        )
+    else:
+        res_a = db.execute(
+            text(
+                "INSERT INTO AlokasiProgram (title, description, total_allocated, campaign_id, status, is_published, published_by, published_at, admin_id, created_at, updated_at) "
+                "VALUES (:title, :desc, :tot, :cid, 'active', 1, :uid, :now, :uid, :now, :now)"
+            ),
+            {
+                "title": camp["title"],
+                "desc": camp.get("description") or camp["title"],
+                "tot": collected,
+                "cid": cid,
+                "uid": current_user["id"],
+                "now": now,
+            },
+        )
+        alloc_id = int(res_a.lastrowid)
+
+    res_r = db.execute(
+        text(
+            "INSERT INTO RealisasiProgram (allocation_id, description, amount_used, realization_date, notes, admin_id, created_at, updated_at) "
+            "VALUES (:aid, :desc, :amt, :rdate, :notes, :uid, :now, :now)"
+        ),
+        {
+            "aid": alloc_id,
+            "desc": desc,
+            "amt": amount_used,
+            "rdate": rdate,
+            "notes": notes,
+            "uid": current_user["id"],
+            "now": now,
+        },
+    )
+    db.commit()
+    return ok({"id": res_r.lastrowid, "allocation_id": alloc_id}, message="Penyaluran dana kampanye berhasil dicatat.", status_code=201)
+
+
+@api.delete("/admin/campaign-distributions/{real_id}", dependencies=[Depends(_dep_super_admin)])
+def admin_delete_campaign_distribution(
+    real_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    db.execute(text("DELETE FROM RealisasiProgram WHERE id = :id"), {"id": real_id})
+    db.commit()
+    return ok(None, message="Data penyaluran kampanye berhasil dihapus.")
 
 
 @api.get("/donations/my-donations")
@@ -1124,6 +1333,8 @@ def initiate_donation(
     ).mappings().first()
     if not campaign:
         raise HTTPException(status_code=404, detail="Kampanye donasi tidak ditemukan.")
+    if str(campaign.get("status") or "").lower() in ("completed", "closed", "cancelled", "draft"):
+        raise HTTPException(status_code=422, detail="Kampanye donasi ini sudah ditutup atau belum aktif.")
 
     order_id = f"DON-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
     now = datetime.utcnow()
@@ -1245,63 +1456,419 @@ def sync_donation_status(
     return ok({"order_id": order_id, "payment_status": new_status}, message="Status donasi diperbarui.")
 
 
-@api.get("/donations/{order_id}/invoice")
-def donation_invoice_pdf(order_id: str, db: Session = Depends(get_db)):
+@api.post("/donations/{order_id}/cancel")
+def cancel_donation(
+    order_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = db.execute(
+        text("SELECT * FROM Donasi WHERE midtrans_order_id = :oid LIMIT 1"),
+        {"oid": order_id},
+    ).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Transaksi donasi tidak ditemukan.")
+    if row["user_id"] != current_user["id"] and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    if str(row["payment_status"]).lower() in ("success", "paid"):
+        raise HTTPException(status_code=400, detail="Transaksi yang sudah dibayar tidak dapat dibatalkan.")
+    db.execute(
+        text("UPDATE Donasi SET payment_status = 'cancelled', updated_at = :now WHERE id = :id"),
+        {"now": datetime.utcnow(), "id": row["id"]},
+    )
+    _recalc_campaign_collected(db, int(row["campaign_id"]))
+    db.commit()
+    return ok({"order_id": order_id, "payment_status": "cancelled"}, message="Transaksi donasi berhasil dibatalkan.")
+
+
+def _terbilang_id(n: int) -> str:
+    satuan = ["", "Satu", "Dua", "Tiga", "Empat", "Lima", "Enam", "Tujuh", "Delapan", "Sembilan", "Sepuluh", "Sebelas"]
+    n = int(n)
+    if n == 0:
+        return "Nol"
+    if n < 12:
+        return satuan[n]
+    if n < 20:
+        return _terbilang_id(n - 10) + " Belas"
+    if n < 100:
+        return _terbilang_id(n // 10) + " Puluh" + (" " + _terbilang_id(n % 10) if n % 10 else "")
+    if n < 200:
+        return "Seratus" + (" " + _terbilang_id(n - 100) if n % 100 else "")
+    if n < 1000:
+        return _terbilang_id(n // 100) + " Ratus" + (" " + _terbilang_id(n % 100) if n % 100 else "")
+    if n < 2000:
+        return "Seribu" + (" " + _terbilang_id(n - 1000) if n % 1000 else "")
+    if n < 1_000_000:
+        return _terbilang_id(n // 1000) + " Ribu" + (" " + _terbilang_id(n % 1000) if n % 1000 else "")
+    if n < 1_000_000_000:
+        return _terbilang_id(n // 1_000_000) + " Juta" + (" " + _terbilang_id(n % 1_000_000) if n % 1_000_000 else "")
+    return _terbilang_id(n // 1_000_000_000) + " Miliar" + (" " + _terbilang_id(n % 1_000_000_000) if n % 1_000_000_000 else "")
+
+
+def _build_commercial_invoice_pdf(
+    *,
+    order_id: str,
+    inv_date_raw,
+    payment_term: str,
+    payment_status: str,
+    customer_name: str,
+    customer_phone: str,
+    customer_email: str,
+    line_items: list[dict],
+    remark: str,
+    filename: str,
+    salesman: str = "DKM MASJID BGC",
+    currency: str = "IDR",
+):
     from fpdf import FPDF
 
+    def safe(v):
+        return str(v if v is not None else "-").encode("latin-1", "replace").decode("latin-1")
+
+    def fmt_num(val):
+        return f"{float(val or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    if isinstance(inv_date_raw, datetime):
+        inv_date = inv_date_raw.strftime("%d %B %Y")
+    elif inv_date_raw:
+        s_dt = str(inv_date_raw).strip()
+        try:
+            inv_date = datetime.fromisoformat(s_dt.replace("Z", "")).strftime("%d %B %Y")
+        except Exception:
+            inv_date = s_dt[:19]
+    else:
+        inv_date = datetime.now().strftime("%d %B %Y")
+
+    gross_total = sum(float(it.get("gross", 0) or 0) for it in line_items)
+    disc_total = sum(float(it.get("disc_amt", 0) or 0) for it in line_items)
+    net_total = gross_total - disc_total
+    inword_val = int(round(net_total))
+    inword_text = f"{_terbilang_id(inword_val)} Rupiah" if inword_val > 0 else "Nol Rupiah"
+
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=14)
+    pdf.add_page()
+
+    # ── Top Header: Left (Organization), Center (I N V O I C E), Right (Meta) ──
+    y_top = 12.0
+    pdf.set_xy(10, y_top)
+    pdf.set_font("Times", "B", 9.5)
+    pdf.cell(70, 4.3, "MASJID BUKIT GADING CISOKA", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Times", "", 8.5)
+    for addr_line in (
+        "Komp. Perumahan Bukit Gading Cisoka",
+        "Jl. Raya Cisoka, Kab. Tangerang 15730",
+        "Phone  : (021) 5990-0000 (Sekretariat)",
+        "Email  : dkm@masjidbgc.id",
+    ):
+        pdf.set_x(10)
+        pdf.cell(70, 4.0, safe(addr_line), new_x="LMARGIN", new_y="NEXT")
+    y_left_end = pdf.get_y()
+
+    # Center Title: I N V O I C E
+    pdf.set_xy(78, y_top + 0.5)
+    pdf.set_font("Times", "B", 15)
+    pdf.cell(50, 7, "I N V O I C E", align="C")
+
+    # Right Metadata Block
+    p_term_clean = (payment_term or "Cash/Tunai").replace("_", " ").upper()
+    if p_term_clean in ("MANUAL CASH", "CASH"):
+        p_term_clean = "Cash/Tunai"
+    elif p_term_clean == "MIDTRANS":
+        p_term_clean = "Midtrans / QRIS"
+
+    meta_rows = [
+        ("Number", order_id),
+        ("Inv. Date", inv_date),
+        ("Payment Term", p_term_clean),
+        ("Due Date", inv_date),
+        ("Petugas", salesman),
+        ("Currency", currency),
+    ]
+    y_meta = y_top
+    pdf.set_font("Times", "", 8.5)
+    for mk, mv in meta_rows:
+        pdf.set_xy(130, y_meta)
+        pdf.cell(22, 4.0, safe(mk))
+        pdf.cell(3, 4.0, ":")
+        pdf.cell(45, 4.0, safe(mv)[:28])
+        y_meta += 4.0
+
+    # ── Customer / Donatur Section ──
+    y_cust = max(y_left_end, y_meta) + 3.0
+    pdf.set_xy(10, y_cust)
+    pdf.set_font("Times", "", 8.5)
+    pdf.cell(21, 4.3, "Customer")
+    pdf.cell(3, 4.3, ":")
+    pdf.set_font("Times", "B", 8.8)
+    pdf.cell(95, 4.3, safe((customer_name or "Hamba Allah").upper()), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Times", "", 8.5)
+    pdf.set_x(34)
+    c_phone = customer_phone if customer_phone and str(customer_phone).strip() else "-"
+    c_email = customer_email if customer_email and str(customer_email).strip() else "-"
+    pdf.cell(120, 4.2, safe(f"Phone : {c_phone}   Email : {c_email}"), new_x="LMARGIN", new_y="NEXT")
+
+    # ── Table Header with Dashed Borders (2-Row Discount Detail like Reference) ──
+    y_tbl = pdf.get_y() + 3.5
+    pdf.set_dash_pattern(dash=0.9, gap=0.9)
+    pdf.line(10, y_tbl, 200, y_tbl)
+
+    # Column X coordinates (Total = 190mm from x=10 to x=200):
+    # No.(10) | Product Description(62) | Quantity UOM(22) | Unit Price(24) | Gross Amt.(24) | Discount Detail(24 -> % 10 + Amount 14) | Net Amount(24)
+    y_hdr1 = y_tbl + 1.2
+    pdf.set_font("Times", "", 8.5)
+    pdf.set_xy(10, y_hdr1 + 2.0)
+    pdf.cell(10, 4.5, "No.", align="L")
+    pdf.set_xy(20, y_hdr1 + 2.0)
+    pdf.cell(62, 4.5, "Product Description", align="L")
+    pdf.set_xy(82, y_hdr1 + 2.0)
+    pdf.cell(22, 4.5, "Quantity UOM", align="C")
+    pdf.set_xy(104, y_hdr1 + 2.0)
+    pdf.cell(24, 4.5, "Unit Price", align="R")
+    pdf.set_xy(128, y_hdr1 + 2.0)
+    pdf.cell(24, 4.5, "Gross Amt.", align="R")
+
+    # Two-tier Discount Detail header
+    pdf.set_xy(152, y_hdr1)
+    pdf.cell(24, 3.8, "Discount Detail", align="C")
+    pdf.line(153, y_hdr1 + 4.1, 176, y_hdr1 + 4.1)
+    pdf.set_xy(152, y_hdr1 + 4.4)
+    pdf.cell(9, 3.8, "%", align="C")
+    pdf.cell(15, 3.8, "Amount", align="R")
+
+    pdf.set_xy(176, y_hdr1 + 2.0)
+    pdf.cell(24, 4.5, "Net Amount", align="R")
+
+    y_hdr_end = y_hdr1 + 8.8
+    pdf.line(10, y_hdr_end, 200, y_hdr_end)
+
+    # ── Table Body Rows ──
+    y_row = y_hdr_end + 1.8
+    pdf.set_font("Times", "", 8.5)
+    for idx, it in enumerate(line_items, start=1):
+        desc = safe(it.get("description") or "-")[:42]
+        qty_uom = safe(it.get("qty_uom") or "1 Pkt")
+        u_price = fmt_num(it.get("unit_price", 0))
+        g_amt = fmt_num(it.get("gross", 0))
+        d_pct = safe(it.get("disc_pct") or "0%")
+        d_amt = "0" if float(it.get("disc_amt", 0) or 0) == 0 else fmt_num(it.get("disc_amt", 0))
+        n_amt = fmt_num(float(it.get("gross", 0) or 0) - float(it.get("disc_amt", 0) or 0))
+
+        pdf.set_xy(10, y_row)
+        pdf.cell(10, 4.8, str(idx), align="C")
+        pdf.cell(62, 4.8, desc, align="L")
+        pdf.cell(22, 4.8, qty_uom, align="C")
+        pdf.cell(24, 4.8, u_price, align="R")
+        pdf.cell(24, 4.8, g_amt, align="R")
+        pdf.cell(9, 4.8, d_pct, align="C")
+        pdf.cell(15, 4.8, d_amt, align="R")
+        pdf.cell(24, 4.8, n_amt, align="R")
+        y_row += 5.0
+
+    # Keep clean commercial invoice table height (minimum 20mm body area)
+    y_tbl_end = max(y_row + 2.0, y_hdr_end + 20.0)
+    pdf.line(10, y_tbl_end, 200, y_tbl_end)
+    pdf.set_dash_pattern()
+
+    # ── Bottom 3-Column Section: Left (Inword/Remark/Transfer), Center (Sincerely), Right (Totals) ──
+    y_bot = y_tbl_end + 2.2
+
+    # Left column: Inword, Remark, TRANSFER VIA
+    pdf.set_font("Times", "", 8.5)
+    pdf.set_xy(10, y_bot)
+    pdf.cell(14, 4.3, "Inword :")
+    pdf.set_xy(24, y_bot)
+    pdf.multi_cell(66, 4.3, safe(inword_text))
+
+    y_rem = max(pdf.get_y(), y_bot + 8.6) + 0.8
+    st_upper = str(payment_status or "pending").upper()
+    st_human = "LUNAS (PAID)" if st_upper in ("SUCCESS", "PAID", "SETTLEMENT") else st_upper
+    clean_remark = remark.strip() if remark and str(remark).strip() not in ("", "-") else ""
+    full_remark = f"Status: {st_human}" + (f" | {clean_remark}" if clean_remark else "")
+    pdf.set_xy(10, y_rem)
+    pdf.cell(14, 4.3, "Remark :")
+    pdf.set_xy(24, y_rem)
+    pdf.multi_cell(66, 4.3, safe(full_remark))
+
+    y_trf = max(pdf.get_y(), y_rem + 5.5) + 3.0
+    pdf.set_xy(10, y_trf)
+    pdf.set_font("Times", "U", 8.5)
+    pdf.cell(50, 4.3, "TRANSFER VIA", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Times", "", 8.5)
+    for t_line in (
+        "BSI-IDR / MIDTRANS GATEWAY",
+        "A/C : 7123-456-789",
+        "A/N : DKM MASJID BUKIT GADING CISOKA",
+    ):
+        pdf.set_x(10)
+        pdf.cell(75, 4.1, t_line, new_x="LMARGIN", new_y="NEXT")
+    y_left_bot_end = pdf.get_y()
+
+    # Center column: Sincerely & Signature
+    pdf.set_xy(92, y_bot + 0.5)
+    pdf.set_font("Times", "", 8.8)
+    pdf.cell(42, 4.5, "Sincerely,", align="C")
+    pdf.set_xy(92, y_bot + 22.0)
+    pdf.set_font("Times", "BU", 9.0)
+    pdf.cell(42, 4.5, "DKM Masjid BGC", align="C")
+
+    # Right column: Gross Total, Discount Total, Down Payment, Tax, Freight Charge, Net Total
+    y_tot = y_bot
+    pdf.set_font("Times", "", 8.5)
+    right_rows_top = [
+        ("Gross Total", fmt_num(gross_total)),
+        ("Discount Total", fmt_num(disc_total)),
+        ("Down Payment", "0,00"),
+    ]
+    for rk, rv in right_rows_top:
+        pdf.set_xy(136, y_tot)
+        pdf.cell(30, 4.3, rk, align="R")
+        pdf.cell(34, 4.3, rv, align="R")
+        y_tot += 4.3
+
+    pdf.set_dash_pattern(dash=0.9, gap=0.9)
+    pdf.line(169, y_tot + 0.4, 200, y_tot + 0.4)
+    pdf.set_dash_pattern()
+    y_tot += 1.2
+
+    right_rows_mid = [
+        ("Tax", "0,00"),
+        ("Admin Charge", "0,00"),
+    ]
+    for rk, rv in right_rows_mid:
+        pdf.set_xy(136, y_tot)
+        pdf.cell(30, 4.3, rk, align="R")
+        pdf.cell(34, 4.3, rv, align="R")
+        y_tot += 4.3
+
+    pdf.set_dash_pattern(dash=0.9, gap=0.9)
+    pdf.line(169, y_tot + 0.4, 200, y_tot + 0.4)
+    pdf.set_dash_pattern()
+    y_tot += 1.4
+
+    pdf.set_font("Times", "B", 9.0)
+    pdf.set_xy(136, y_tot)
+    pdf.cell(30, 4.8, "Net Total", align="R")
+    pdf.cell(34, 4.8, fmt_num(net_total), align="R")
+    y_tot += 5.3
+
+    # Double dashed underline (:::::::) under Net Total just like reference invoice
+    pdf.set_dash_pattern(dash=0.8, gap=0.8)
+    pdf.line(169, y_tot, 200, y_tot)
+    pdf.line(169, y_tot + 1.0, 200, y_tot + 1.0)
+    pdf.set_dash_pattern()
+
+    # ── Bottom Centered Notice ──
+    y_footer = max(y_left_bot_end, y_tot) + 10.0
+    pdf.set_xy(10, y_footer)
+    pdf.set_font("Times", "", 7.5)
+    pdf.cell(
+        190,
+        4.5,
+        "PEMBAYARAN DENGAN TRANSFER/QRIS DIANGGAP LUNAS, APABILA SUDAH TERVERIFIKASI SISTEM MASJID BGC",
+        align="C",
+    )
+
+    buf = io.BytesIO(bytes(pdf.output()))
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"inline; filename={filename}",
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+    )
+
+
+@api.get("/donations/{order_id}/invoice")
+def donation_invoice_pdf(order_id: str, db: Session = Depends(get_db)):
     row = db.execute(
         text(
-            "SELECT d.*, c.title AS campaign_title, u.name AS donor_name, u.email AS donor_email "
+            "SELECT d.*, COALESCE(NULLIF(d.midtrans_order_id, ''), CONCAT('DON-MANUAL-', d.id)) AS resolved_order_id, "
+            "c.title AS campaign_title, u.name AS donor_name, u.email AS donor_email, u.phone AS donor_phone "
             "FROM Donasi d "
             "LEFT JOIN KampanyeDonasi c ON c.id = d.campaign_id "
             "LEFT JOIN Pengguna u ON u.id = d.user_id "
-            "WHERE d.midtrans_order_id = :oid LIMIT 1"
+            "WHERE d.midtrans_order_id = :oid OR CONCAT('DON-MANUAL-', d.id) = :oid LIMIT 1"
         ),
         {"oid": order_id},
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Invoice donasi tidak ditemukan.")
 
-    def safe(v):
-        return str(v if v is not None else "-").encode("latin-1", "replace").decode("latin-1")
-
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font("Times", "B", 14)
-    pdf.cell(0, 8, "BUKTI DONASI - MASJID BUKIT GADING CISOKA", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Times", "", 10)
-    pdf.cell(0, 6, f"Dicetak: {datetime.now().strftime('%d-%m-%Y %H:%M WIB')}", align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(4)
-    pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
-    pdf.ln(6)
-
-    items = [
-        ("Order ID", row["midtrans_order_id"]),
-        ("Nama Donatur", row["donor_name"]),
-        ("Email", row["donor_email"]),
-        ("Kampanye Donasi", row["campaign_title"]),
-        ("Nominal Donasi", f"Rp {float(row['amount'] or 0):,.0f}".replace(",", ".")),
-        ("Metode Pembayaran", str(row["payment_method"] or "-").upper()),
-        ("Status Pembayaran", str(row["payment_status"] or "-").upper()),
-        ("Tanggal", str(row["paid_at"] or row["created_at"] or "-")),
-        ("Catatan / Doa", row["notes"] or "-"),
-    ]
-    for k, v in items:
-        pdf.set_font("Times", "B", 10)
-        pdf.cell(55, 7, safe(k), border=1)
-        pdf.set_font("Times", "", 10)
-        pdf.cell(0, 7, safe(v), border=1, new_x="LMARGIN", new_y="NEXT")
-
-    pdf.ln(10)
-    pdf.set_font("Times", "I", 10)
-    pdf.cell(0, 6, "Jazakumullahu khairan katsiran atas infaq/donasi yang telah diberikan.", align="C", new_x="LMARGIN", new_y="NEXT")
-
-    buf = io.BytesIO(bytes(pdf.output()))
-    return StreamingResponse(
-        buf,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=Invoice_{order_id}.pdf"},
+    amount_val = float(row["amount"] or 0)
+    resolved_oid = str(row["resolved_order_id"] or order_id)
+    return _build_commercial_invoice_pdf(
+        order_id=resolved_oid,
+        inv_date_raw=row["paid_at"] or row["created_at"],
+        payment_term=str(row["payment_method"] or "Midtrans"),
+        payment_status=str(row["payment_status"] or "pending"),
+        customer_name=row["donor_name"] or "Hamba Allah",
+        customer_phone=row["donor_phone"] or "-",
+        customer_email=row["donor_email"] or "-",
+        line_items=[
+            {
+                "description": f"DONASI - {(row['campaign_title'] or 'Infaq Masjid').upper()}",
+                "qty_uom": "1 Pkt",
+                "unit_price": amount_val,
+                "gross": amount_val,
+                "disc_pct": "0%",
+                "disc_amt": 0,
+            }
+        ],
+        remark=str(row["notes"] or ""),
+        filename=f"Invoice_{resolved_oid}.pdf",
     )
+
+
+@api.get("/invoices/{order_id}/pdf")
+def universal_invoice_pdf(order_id: str, db: Session = Depends(get_db)):
+    oid_upper = (order_id or "").strip().upper()
+    if oid_upper.startswith("ZKT-"):
+        return zakat_invoice_pdf(order_id=order_id, db=db)
+    if oid_upper.startswith("QRB-"):
+        return qurban_invoice_pdf(order_id=order_id, db=db)
+    return donation_invoice_pdf(order_id=order_id, db=db)
+
+
+@api.get("/transparency")
+def list_transparency_programs(db: Session = Depends(get_db)):
+    allocs = db.execute(
+        text(
+            "SELECT ap.*, kd.title AS campaign_title "
+            "FROM AlokasiProgram ap "
+            "LEFT JOIN KampanyeDonasi kd ON kd.id = ap.campaign_id "
+            "WHERE ap.is_published = 1 "
+            "ORDER BY ap.id DESC"
+        )
+    ).mappings().all()
+    items = []
+    for a in allocs:
+        d = dict(a)
+        reals = db.execute(
+            text(
+                "SELECT id, description, amount_used, realization_date, notes "
+                "FROM RealisasiProgram WHERE allocation_id = :aid "
+                "ORDER BY realization_date DESC, id DESC"
+            ),
+            {"aid": d["id"]},
+        ).mappings().all()
+        real_list = []
+        total_realized = 0.0
+        for r in reals:
+            rd = dict(r)
+            amt = float(rd.get("amount_used") or 0)
+            rd["amount_used"] = amt
+            rd["realization_date"] = str(rd.get("realization_date") or "")[:10]
+            total_realized += amt
+            real_list.append(rd)
+        allocated = float(d.get("total_allocated") or 0)
+        d["total_allocated"] = allocated
+        d["total_realized"] = total_realized
+        d["remaining_balance"] = allocated - total_realized
+        d["realizations"] = real_list
+        items.append(d)
+    return ok(items)
 
 
 @api.get("/finance/summary")
@@ -1508,15 +2075,91 @@ def _collect_finance_report(
         qurban_params,
     ).mappings().first()
 
+    qurban_out_where = ["1=1"]
+    qurban_out_params: dict = {}
+    if d_from:
+        qurban_out_where.append("DATE(distributed_at) >= :d_from")
+        qurban_out_params["d_from"] = d_from
+    if d_to:
+        qurban_out_where.append("DATE(distributed_at) <= :d_to")
+        qurban_out_params["d_to"] = d_to
+    qurban_out = db.execute(
+        text(
+            f"SELECT COUNT(*) AS dist_count, "
+            f"COALESCE(SUM(weight_kg), 0) AS total_weight_kg, "
+            f"COALESCE(SUM(package_count), 0) AS total_packages "
+            f"FROM DistribusiQurbanKomprehensif WHERE {' AND '.join(qurban_out_where)}"
+        ),
+        qurban_out_params,
+    ).mappings().first()
+
+    qurban_dist_rows = db.execute(
+        text(
+            f"SELECT dq.recipient_name, dq.recipient_address, dq.weight_kg, dq.package_count, dq.distributed_at "
+            f"FROM DistribusiQurbanKomprehensif dq WHERE {' AND '.join(qurban_out_where)} "
+            f"ORDER BY dq.distributed_at DESC, dq.id DESC LIMIT 100"
+        ),
+        qurban_out_params,
+    ).mappings().all()
+
+    campaign_breakdown_rows = db.execute(
+        text(
+            "SELECT c.id, c.title, c.target_amount, c.collected_amount, c.status, "
+            "COALESCE((SELECT SUM(r.amount_used) FROM RealisasiProgram r JOIN AlokasiProgram a ON a.id = r.allocation_id WHERE a.campaign_id = c.id), 0) AS disbursed_amount "
+            "FROM KampanyeDonasi c WHERE c.deleted_at IS NULL ORDER BY c.id ASC"
+        )
+    ).mappings().all()
+
+    camp_dist_where = ["1=1"]
+    camp_dist_params: dict = {}
+    if d_from:
+        camp_dist_where.append("r.realization_date >= :d_from")
+        camp_dist_params["d_from"] = d_from
+    if d_to:
+        camp_dist_where.append("r.realization_date <= :d_to")
+        camp_dist_params["d_to"] = d_to
+    camp_dist_rows = db.execute(
+        text(
+            f"SELECT r.id, c.title AS campaign_title, r.description, r.amount_used, r.realization_date, r.notes "
+            f"FROM RealisasiProgram r "
+            f"JOIN AlokasiProgram a ON a.id = r.allocation_id "
+            f"LEFT JOIN KampanyeDonasi c ON c.id = a.campaign_id "
+            f"WHERE {' AND '.join(camp_dist_where)} "
+            f"ORDER BY r.realization_date DESC, r.id DESC LIMIT 100"
+        ),
+        camp_dist_params,
+    ).mappings().all()
+
+    qurban_animals_agg = db.execute(
+        text("SELECT COUNT(*) AS animal_count, COALESCE(SUM(weight_kg), 0) AS total_meat_kg FROM HewanQurban")
+    ).mappings().first()
+
+    zakat_dist_rows = db.execute(
+        text(
+            f"SELECT mustahik_name, asnaf_category, amount, rice_kg, distributed_at "
+            f"FROM DistribusiZakatKomprehensif WHERE {' AND '.join(zakat_out_where)} "
+            f"ORDER BY distributed_at DESC, id DESC LIMIT 100"
+        ),
+        zakat_out_params,
+    ).mappings().all()
+
     don_collected = float(don_period["total_amount"] or 0)
     if not d_from and not d_to and don_collected == 0:
         don_collected = float(camp_row["total_collected"] or 0)
+    don_distributed = sum(float(r["amount_used"] or 0) for r in camp_dist_rows)
 
     zakat_collected = float(zakat_in["total_amount"] or 0)
     zakat_distributed = float(zakat_out["total_amount"] or 0)
     zakat_rice_in = float(zakat_in["total_rice_kg"] or 0)
     zakat_rice_out = float(zakat_out["total_rice_kg"] or 0)
+    zakat_rice_rem = max(0.0, zakat_rice_in - zakat_rice_out)
     qurban_collected = float(qurban_in["total_amount"] or 0)
+    qurban_animal_count = int((qurban_animals_agg or {}).get("animal_count") or 0)
+    qurban_total_meat_kg = float((qurban_animals_agg or {}).get("total_meat_kg") or 0)
+    qurban_dist_kg = float(qurban_out["total_weight_kg"] or 0)
+    qurban_rem_meat_kg = max(0.0, qurban_total_meat_kg - qurban_dist_kg)
+    qurban_dist_pkgs = int(qurban_out["total_packages"] or 0)
+    qurban_dist_count = int(qurban_out["dist_count"] or 0)
 
     if d_from and d_to:
         period_label = f"{d_from} s/d {d_to}"
@@ -1550,6 +2193,31 @@ def _collect_finance_report(
                 "tx_count": int(don_period["tx_count"] or 0),
                 "total_target": float(camp_row["total_target"] or 0),
                 "total_collected": don_collected,
+                "total_distributed": don_distributed,
+                "remaining_amount": max(0.0, don_collected - don_distributed),
+                "campaigns": [
+                    {
+                        "id": int(c["id"]),
+                        "title": c["title"],
+                        "target_amount": float(c["target_amount"] or 0),
+                        "collected_amount": float(c["collected_amount"] or 0),
+                        "disbursed_amount": float(c["disbursed_amount"] or 0),
+                        "remaining_amount": max(0.0, float(c["collected_amount"] or 0) - float(c["disbursed_amount"] or 0)),
+                        "status": c["status"],
+                    }
+                    for c in campaign_breakdown_rows
+                ],
+                "distributions": [
+                    {
+                        "id": int(r["id"]),
+                        "campaign_title": r["campaign_title"] or "-",
+                        "description": r["description"] or "-",
+                        "amount_used": float(r["amount_used"] or 0),
+                        "realization_date": str(r["realization_date"] or "")[:10],
+                        "notes": r["notes"] or "",
+                    }
+                    for r in camp_dist_rows
+                ],
             },
             "zakat": {
                 "tx_count": int(zakat_in["tx_count"] or 0),
@@ -1559,11 +2227,38 @@ def _collect_finance_report(
                 "remaining_amount": zakat_collected - zakat_distributed,
                 "rice_collected_kg": zakat_rice_in,
                 "rice_distributed_kg": zakat_rice_out,
+                "rice_remaining_kg": zakat_rice_rem,
+                "distributions": [
+                    {
+                        "mustahik_name": r["mustahik_name"] or "-",
+                        "asnaf_category": r["asnaf_category"] or "-",
+                        "amount": float(r["amount"] or 0),
+                        "rice_kg": float(r["rice_kg"] or 0),
+                        "distributed_at": str(r["distributed_at"] or "")[:10],
+                    }
+                    for r in zakat_dist_rows
+                ],
             },
             "qurban": {
                 "participants_count": int(qurban_in["participants_count"] or 0),
                 "total_shares": int(qurban_in["total_shares"] or 0),
                 "total_collected": qurban_collected,
+                "animal_count": qurban_animal_count,
+                "total_meat_kg": qurban_total_meat_kg,
+                "dist_count": qurban_dist_count,
+                "total_distributed_kg": qurban_dist_kg,
+                "remaining_meat_kg": qurban_rem_meat_kg,
+                "total_packages": qurban_dist_pkgs,
+                "distributions": [
+                    {
+                        "recipient_name": r["recipient_name"] or "-",
+                        "recipient_address": r["recipient_address"] or "-",
+                        "weight_kg": float(r["weight_kg"] or 0),
+                        "package_count": int(r["package_count"] or 0),
+                        "distributed_at": str(r["distributed_at"] or "")[:10],
+                    }
+                    for r in qurban_dist_rows
+                ],
             },
         },
     }
@@ -1690,6 +2385,169 @@ def list_zakat_distributions(db: Session = Depends(get_db)):
     return ok([dict(r) for r in rows])
 
 
+@api.post("/admin/zakat-distributions")
+async def admin_create_zakat_distribution(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin",))
+    ctype = (request.headers.get("content-type") or "").lower()
+    proof_file = None
+    if "application/json" in ctype:
+        payload = await request.json()
+    else:
+        form = await request.form()
+        payload = dict(form)
+        if "proof_image" in form and hasattr(form["proof_image"], "filename"):
+            proof_file = form["proof_image"]
+
+    mustahik_name = str(payload.get("mustahik_name") or "").strip()
+    if not mustahik_name:
+        raise HTTPException(status_code=422, detail="Nama penerima (mustahik) wajib diisi.")
+
+    asnaf = str(payload.get("asnaf_category") or "fakir").strip().lower()
+    allowed_asnaf = ("fakir", "miskin", "amil", "mualaf", "riqab", "gharimin", "fisabilillah", "ibnu_sabil")
+    if asnaf not in allowed_asnaf:
+        asnaf = "fakir"
+
+    try:
+        amount = max(0.0, float(payload.get("amount") or 0))
+    except (TypeError, ValueError):
+        amount = 0.0
+    try:
+        rice_kg = max(0.0, float(payload.get("rice_kg") or 0))
+    except (TypeError, ValueError):
+        rice_kg = 0.0
+
+    dist_date = _normalize_date_str(str(payload.get("distributed_at") or "")) or datetime.now().strftime("%Y-%m-%d")
+    officer = str(payload.get("officer_name") or current_user.get("name") or "Amil Masjid BGC").strip()
+    notes = str(payload.get("notes") or "").strip() or None
+
+    period_id = db.execute(text("SELECT id FROM PeriodeZakat ORDER BY is_active DESC, id DESC LIMIT 1")).scalar()
+    if not period_id:
+        now_y = datetime.now().year
+        res_p = db.execute(
+            text(
+                "INSERT INTO PeriodeZakat (year, hijri_year, fitrah_rice_kg, fitrah_cash, is_active, created_at, updated_at) "
+                "VALUES (:yr, '1447 H', 2.5, 45000, 1, NOW(), NOW())"
+            ),
+            {"yr": now_y},
+        )
+        db.commit()
+        period_id = res_p.lastrowid
+
+    doc_url = None
+    if proof_file and (getattr(proof_file, "filename", "") or getattr(proof_file, "content_type", "")):
+        ext = os.path.splitext(getattr(proof_file, "filename", "") or "")[1].lower()
+        if not ext:
+            ct = (getattr(proof_file, "content_type", "") or "").lower()
+            ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(ct, ".jpg")
+        if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif", ".bmp", ".heic", ".heif"):
+            raise HTTPException(status_code=422, detail="Format bukti foto harus JPG, PNG, WEBP, atau GIF.")
+        raw = await proof_file.read()
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=422, detail="Ukuran foto bukti maksimal 15 MB.")
+        if len(raw) > 0:
+            fname = f"zakat_dist_{uuid.uuid4().hex[:10]}{ext}"
+            zdir = os.path.join(STORAGE_DIR, "zakat")
+            os.makedirs(zdir, exist_ok=True)
+            with open(os.path.join(zdir, fname), "wb") as f:
+                f.write(raw)
+            doc_url = f"/storage/zakat/{fname}"
+
+    now = datetime.utcnow()
+    res = db.execute(
+        text(
+            "INSERT INTO DistribusiZakatKomprehensif "
+            "(zakat_period_id, mustahik_name, asnaf_category, amount, rice_kg, distributed_at, officer_name, documentation_url, notes, created_at, updated_at) "
+            "VALUES (:pid, :mname, :asnaf, :amt, :rice, :ddate, :officer, :doc, :notes, :now, :now)"
+        ),
+        {
+            "pid": period_id,
+            "mname": mustahik_name,
+            "asnaf": asnaf,
+            "amt": amount,
+            "rice": rice_kg,
+            "ddate": dist_date,
+            "officer": officer,
+            "doc": doc_url,
+            "notes": notes,
+            "now": now,
+        },
+    )
+    dist_id = res.lastrowid
+    db.commit()
+    _log_activity(db, current_user["id"], current_user["name"], "create_zakat_distribution", "DistribusiZakatKomprehensif", dist_id, f"Penyaluran zakat kepada {mustahik_name} ({asnaf}).")
+    return ok({"id": dist_id, "documentation_url": doc_url}, message="Penyaluran zakat berhasil dicatat.", status_code=201)
+
+
+@api.put("/admin/zakat-transactions/{tx_id}/status")
+def admin_update_zakat_transaction_status(
+    tx_id: int,
+    status: Optional[str] = Query(None),
+    payload: Optional[dict] = None,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin",))
+    st = str(status or (payload or {}).get("status") or "").strip().lower()
+    if st == "success":
+        st = "paid"
+    if st not in ("pending", "paid", "failed", "expired", "cancelled"):
+        raise HTTPException(status_code=422, detail="Status transaksi zakat tidak valid.")
+    row = db.execute(text("SELECT id FROM TransaksiZakat WHERE id = :id"), {"id": tx_id}).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Transaksi zakat tidak ditemukan.")
+    now = datetime.utcnow()
+    db.execute(
+        text(
+            "UPDATE TransaksiZakat SET payment_status = :st, "
+            "paid_at = CASE WHEN :st = 'paid' THEN COALESCE(paid_at, :now) ELSE paid_at END, "
+            "updated_at = :now WHERE id = :id"
+        ),
+        {"st": st, "now": now, "id": tx_id},
+    )
+    db.commit()
+    return ok({"id": tx_id, "payment_status": st}, message="Status transaksi zakat berhasil diperbarui.")
+
+
+@api.post("/admin/zakat-distributions/{dist_id}/photo", dependencies=[Depends(_dep_super_admin)])
+async def admin_upload_zakat_distribution_photo(
+    dist_id: int,
+    proof_image: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin",))
+    row = db.execute(text("SELECT id, mustahik_name FROM DistribusiZakatKomprehensif WHERE id = :id"), {"id": dist_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Data penyaluran zakat tidak ditemukan.")
+    ext = os.path.splitext(proof_image.filename or "")[1].lower()
+    if not ext:
+        ct = (proof_image.content_type or "").lower()
+        ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(ct, ".jpg")
+    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif", ".bmp", ".heic", ".heif"):
+        raise HTTPException(status_code=422, detail="Format bukti foto harus JPG, PNG, WEBP, atau GIF.")
+    raw = await proof_image.read()
+    if not raw:
+        raise HTTPException(status_code=422, detail="File foto kosong.")
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="Ukuran foto bukti maksimal 15 MB.")
+    fname = f"zakat_dist_{dist_id}_{uuid.uuid4().hex[:8]}{ext}"
+    zdir = os.path.join(STORAGE_DIR, "zakat")
+    os.makedirs(zdir, exist_ok=True)
+    with open(os.path.join(zdir, fname), "wb") as f:
+        f.write(raw)
+    doc_url = f"/storage/zakat/{fname}"
+    db.execute(
+        text("UPDATE DistribusiZakatKomprehensif SET documentation_url = :doc, updated_at = :now WHERE id = :id"),
+        {"doc": doc_url, "now": datetime.utcnow(), "id": dist_id},
+    )
+    db.commit()
+    return ok({"id": dist_id, "documentation_url": doc_url}, message="Foto bukti penyaluran zakat berhasil diunggah.")
+
+
 @api.delete("/admin/zakat-distributions/{dist_id}")
 def admin_delete_zakat_distribution(dist_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin",))
@@ -1789,9 +2647,10 @@ def initiate_zakat(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    ztype = str(payload.get("type") or "fitrah").lower()
-    if ztype not in ("fitrah", "maal"):
-        ztype = "fitrah"
+    raw_ztype = payload.get("type")
+    if raw_ztype is not None and str(raw_ztype).strip().lower() not in ("fitrah", "maal"):
+        raise HTTPException(status_code=422, detail="Jenis zakat harus 'fitrah' atau 'maal'.")
+    ztype = str(raw_ztype or "fitrah").strip().lower()
     fitrah_type = str(payload.get("fitrah_type") or "cash").lower() if ztype == "fitrah" else None
     if fitrah_type and fitrah_type not in ("cash", "rice"):
         fitrah_type = "cash"
@@ -1816,10 +2675,14 @@ def initiate_zakat(
         total_amount = float(payload.get("total_amount") or 0)
     except (TypeError, ValueError):
         total_amount = 0.0
+    if total_amount < 0:
+        raise HTTPException(status_code=422, detail="Nominal zakat tidak boleh negatif.")
     try:
         total_rice = float(payload.get("total_rice_kg") or 0)
     except (TypeError, ValueError):
         total_rice = 0.0
+    if total_rice < 0:
+        raise HTTPException(status_code=422, detail="Jumlah beras zakat tidak boleh negatif.")
 
     if ztype == "fitrah":
         default_cash = float(period["fitrah_cash"]) if period and period.get("fitrah_cash") else 45000.0
@@ -1914,26 +2777,62 @@ def sync_zakat_status(order_id: str, current_user: dict = Depends(get_current_us
     return ok({"order_id": order_id, "payment_status": new_status}, message="Status zakat diperbarui.")
 
 
+@api.post("/zakat/{order_id}/cancel")
+def cancel_zakat(order_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.execute(text("SELECT * FROM TransaksiZakat WHERE order_id = :oid LIMIT 1"), {"oid": order_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Transaksi zakat tidak ditemukan.")
+    if row["user_id"] != current_user["id"] and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    if str(row["payment_status"]).lower() in ("paid", "success"):
+        raise HTTPException(status_code=400, detail="Transaksi zakat yang sudah dibayar tidak dapat dibatalkan.")
+    db.execute(
+        text("UPDATE TransaksiZakat SET payment_status = 'cancelled', updated_at = :now WHERE id = :id"),
+        {"now": datetime.utcnow(), "id": row["id"]},
+    )
+    db.commit()
+    return ok({"order_id": order_id, "payment_status": "cancelled"}, message="Transaksi zakat berhasil dibatalkan.")
+
+
 @api.get("/zakat/{order_id}/invoice")
 def zakat_invoice_pdf(order_id: str, db: Session = Depends(get_db)):
     row = db.execute(text("SELECT * FROM TransaksiZakat WHERE order_id = :oid LIMIT 1"), {"oid": order_id}).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Invoice zakat tidak ditemukan.")
-    return _build_simple_invoice_pdf(
-        "BUKTI PEMBAYARAN ZAKAT - MASJID BUKIT GADING CISOKA",
-        [
-            ("Order ID", row["order_id"]),
-            ("Nama Muzakki", row["payer_name"]),
-            ("Jenis Zakat", str(row["type"] or "-").upper()),
-            ("Jumlah Jiwa", str(row["number_of_souls"] or 1)),
-            ("Nominal (Rp)", f"Rp {float(row['total_amount'] or 0):,.0f}".replace(",", ".")),
-            ("Beras (kg)", f"{float(row['total_rice_kg'] or 0):.1f} kg"),
-            ("Metode Pembayaran", str(row["payment_method"] or "-").upper()),
-            ("Status", str(row["payment_status"] or "-").upper()),
-            ("Tanggal", str(row["paid_at"] or row["created_at"] or "-")),
+    souls = max(1, int(row["number_of_souls"] or 1))
+    total_amt = float(row["total_amount"] or 0)
+    rice_kg = float(row["total_rice_kg"] or 0)
+    ztype = str(row["type"] or "fitrah").upper()
+    if ztype == "FITRAH" and rice_kg > 0 and total_amt == 0:
+        qty_uom = f"{rice_kg:.1f} Kg"
+        unit_price = 0.0
+        desc = f"ZAKAT FITRAH BERAS ({souls} JIWA)"
+        extra_rem = f"Setoran Beras {rice_kg:.1f} Kg ({souls} Jiwa)"
+    else:
+        qty_uom = f"{souls} Jiwa" if ztype == "FITRAH" else "1 Pkt"
+        unit_price = (total_amt / souls) if (ztype == "FITRAH" and souls > 0) else total_amt
+        desc = f"PEMBAYARAN ZAKAT {ztype}"
+        extra_rem = str(row["notes"] or "")
+    return _build_commercial_invoice_pdf(
+        order_id=str(row["order_id"]),
+        inv_date_raw=row["paid_at"] or row["created_at"],
+        payment_term=str(row["payment_method"] or "Midtrans"),
+        payment_status=str(row["payment_status"] or "pending"),
+        customer_name=row["payer_name"] or "Muzakki",
+        customer_phone=row["payer_phone"] or "-",
+        customer_email=row["payer_email"] or "-",
+        line_items=[
+            {
+                "description": desc,
+                "qty_uom": qty_uom,
+                "unit_price": unit_price,
+                "gross": total_amt,
+                "disc_pct": "0%",
+                "disc_amt": 0,
+            }
         ],
-        "Semoga Allah menerima zakat yang ditunaikan dan memberikan keberkahan.",
-        f"Invoice_{order_id}.pdf",
+        remark=extra_rem,
+        filename=f"Invoice_{order_id}.pdf",
     )
 
 
@@ -2032,31 +2931,59 @@ def sync_qurban_status(order_id: str, current_user: dict = Depends(get_current_u
     return ok({"order_id": order_id, "payment_status": new_status}, message="Status qurban diperbarui.")
 
 
+@api.post("/qurban/{order_id}/cancel")
+def cancel_qurban(order_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.execute(text("SELECT * FROM PesertaQurbanKomprehensif WHERE order_id = :oid LIMIT 1"), {"oid": order_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Pendaftaran qurban tidak ditemukan.")
+    if row["user_id"] != current_user["id"] and current_user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    if str(row["payment_status"]).lower() in ("paid", "success"):
+        raise HTTPException(status_code=400, detail="Pendaftaran qurban yang sudah dibayar tidak dapat dibatalkan.")
+    db.execute(
+        text("UPDATE PesertaQurbanKomprehensif SET payment_status = 'cancelled', updated_at = :now WHERE id = :id"),
+        {"now": datetime.utcnow(), "id": row["id"]},
+    )
+    db.commit()
+    return ok({"order_id": order_id, "payment_status": "cancelled"}, message="Pendaftaran qurban berhasil dibatalkan.")
+
+
 @api.get("/qurban/{order_id}/invoice")
 def qurban_invoice_pdf(order_id: str, db: Session = Depends(get_db)):
     row = db.execute(
         text(
-            "SELECT ps.*, pk.name AS package_name FROM PesertaQurbanKomprehensif ps "
-            "LEFT JOIN PaketQurban pk ON pk.id = ps.qurban_package_id WHERE ps.order_id = :oid LIMIT 1"
+            "SELECT ps.*, pk.name AS package_name, u.email AS user_email FROM PesertaQurbanKomprehensif ps "
+            "LEFT JOIN PaketQurban pk ON pk.id = ps.qurban_package_id "
+            "LEFT JOIN Pengguna u ON u.id = ps.user_id "
+            "WHERE ps.order_id = :oid LIMIT 1"
         ),
         {"oid": order_id},
     ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Invoice qurban tidak ditemukan.")
-    return _build_simple_invoice_pdf(
-        "BUKTI PENDAFTARAN QURBAN - MASJID BUKIT GADING CISOKA",
-        [
-            ("Order ID", row["order_id"]),
-            ("Nama Shohibul Qurban", row["participant_name"]),
-            ("Paket Qurban", row["package_name"]),
-            ("Jumlah Bagian", str(row["shares_count"])),
-            ("Total (Rp)", f"Rp {float(row['total_amount'] or 0):,.0f}".replace(",", ".")),
-            ("Metode Pembayaran", str(row["payment_method"] or "-").upper()),
-            ("Status", str(row["payment_status"] or "-").upper()),
-            ("Tanggal", str(row["paid_at"] or row["created_at"] or "-")),
+    shares = max(1, int(row["shares_count"] or 1))
+    total_amt = float(row["total_amount"] or 0)
+    unit_price = float(row["unit_price_snapshot"] or (total_amt / shares))
+    return _build_commercial_invoice_pdf(
+        order_id=str(row["order_id"]),
+        inv_date_raw=row["paid_at"] or row["created_at"],
+        payment_term=str(row["payment_method"] or "Midtrans"),
+        payment_status=str(row["payment_status"] or "pending"),
+        customer_name=row["participant_name"] or "Shohibul Qurban",
+        customer_phone=row["phone"] or "-",
+        customer_email=row["user_email"] or "-",
+        line_items=[
+            {
+                "description": f"QURBAN - {(row['package_name'] or 'Paket Qurban').upper()}",
+                "qty_uom": f"{shares} Bagian",
+                "unit_price": unit_price,
+                "gross": total_amt,
+                "disc_pct": "0%",
+                "disc_amt": 0,
+            }
         ],
-        "Jazakumullahu khairan atas partisipasi ibadah qurban Anda.",
-        f"Invoice_{order_id}.pdf",
+        remark=str(row["notes"] or ""),
+        filename=f"Invoice_{order_id}.pdf",
     )
 
 
@@ -2067,13 +2994,24 @@ def apply_social_program(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    prog = db.execute(text("SELECT id, title FROM ProgramSosial WHERE id = :id LIMIT 1"), {"id": program_id}).mappings().first()
+    prog = db.execute(text("SELECT id, title, status FROM ProgramSosial WHERE id = :id LIMIT 1"), {"id": program_id}).mappings().first()
     if not prog:
         raise HTTPException(status_code=404, detail="Program sosial tidak ditemukan.")
+    if str(prog.get("status") or "").lower() in ("completed", "cancelled"):
+        raise HTTPException(status_code=422, detail="Program sosial ini sudah selesai atau dibatalkan.")
     applicant = (body.applicant_name or "").strip()
     reason = (body.reason or "").strip()
     if not applicant or not reason:
         raise HTTPException(status_code=422, detail="Nama pemohon dan alasan pengajuan wajib diisi.")
+    dup_app = db.execute(
+        text(
+            "SELECT id FROM PengajuanSosial "
+            "WHERE program_id = :pid AND user_id = :uid AND status IN ('pending', 'approved') LIMIT 1"
+        ),
+        {"pid": program_id, "uid": current_user["id"]},
+    ).first()
+    if dup_app:
+        raise HTTPException(status_code=422, detail="Anda sudah memiliki pengajuan aktif pada program sosial ini.")
     now = datetime.utcnow()
     res = db.execute(
         text(
@@ -2141,12 +3079,6 @@ def qurban_packages(include_completed: bool = Query(False), db: Session = Depend
             continue
         items.append(d)
     return ok(items)
-
-
-def require_admin(current_user: dict = Depends(get_current_user)):
-    _require_roles(current_user, ("super_admin",))
-    return current_user
-
 
 
 def require_admin(current_user: dict = Depends(get_current_user)):
@@ -2226,7 +3158,15 @@ def qurban_animals(db: Session = Depends(get_db)):
             "ORDER BY h.id DESC"
         )
     ).mappings().all()
-    return ok([dict(r) for r in rows])
+    items = []
+    for r in rows:
+        d = dict(r)
+        w = float(d.get("weight_kg") or 0)
+        dist = float(d.get("distributed_kg") or 0)
+        d["distributed_kg"] = dist
+        d["remaining_kg"] = round(max(0.0, w - dist), 2)
+        items.append(d)
+    return ok(items)
 
 
 @api.post("/admin/qurban-animals")
@@ -2327,15 +3267,85 @@ def qurban_distributions(db: Session = Depends(get_db)):
 @api.put("/admin/qurban-participants/{part_id}/assign-animal")
 @api.post("/admin/qurban-participants/{part_id}/assign-animal")
 def admin_assign_qurban_animal(part_id: int, payload: dict, user: dict = Depends(require_admin), db: Session = Depends(get_db)):
+    part = db.execute(
+        text(
+            "SELECT ps.id, ps.qurban_package_id, pk.animal_type AS pkg_animal_type, pk.name AS pkg_name "
+            "FROM PesertaQurbanKomprehensif ps "
+            "LEFT JOIN PaketQurban pk ON pk.id = ps.qurban_package_id "
+            "WHERE ps.id = :id LIMIT 1"
+        ),
+        {"id": part_id},
+    ).mappings().first()
+    if not part:
+        raise HTTPException(status_code=404, detail="Peserta qurban tidak ditemukan.")
     aid = int(payload["animal_id"]) if payload.get("animal_id") else None
+    if aid is not None:
+        animal = db.execute(
+            text("SELECT id, package_id, animal_type, tag_number FROM HewanQurban WHERE id = :id LIMIT 1"),
+            {"id": aid},
+        ).mappings().first()
+        if not animal:
+            raise HTTPException(status_code=404, detail="Hewan qurban tidak ditemukan.")
+        pkg_id = part.get("qurban_package_id")
+        an_pkg_id = animal.get("package_id")
+        if an_pkg_id is not None and pkg_id is not None and int(an_pkg_id) != int(pkg_id):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Hewan {animal.get('tag_number') or aid} tidak sesuai dengan paket {part.get('pkg_name') or pkg_id}.",
+            )
+        p_type = str(part.get("pkg_animal_type") or "").lower()
+        a_type = str(animal.get("animal_type") or "").lower()
+        if p_type and a_type and p_type != a_type:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Jenis hewan ({a_type}) tidak cocok dengan jenis paket ({p_type}).",
+            )
     db.execute(text("UPDATE PesertaQurbanKomprehensif SET animal_id=:aid WHERE id=:id"), {"aid": aid, "id": part_id})
     db.commit()
     return ok(None, "Hewan qurban peserta berhasil ditetapkan.")
 
 
+def _validate_qurban_meat_quota(db: Session, animal_id: Optional[int], weight_kg: float, exclude_dist_id: Optional[int] = None) -> None:
+    if weight_kg <= 0:
+        raise HTTPException(status_code=422, detail="Berat daging distribusi harus lebih dari 0 kg.")
+    if animal_id is None:
+        return
+    animal = db.execute(
+        text("SELECT id, tag_number, weight_kg FROM HewanQurban WHERE id = :id LIMIT 1"),
+        {"id": animal_id},
+    ).mappings().first()
+    if not animal:
+        raise HTTPException(status_code=404, detail="Hewan qurban tidak ditemukan.")
+    total_w = float(animal.get("weight_kg") or 0)
+    if exclude_dist_id:
+        used_w = float(
+            db.execute(
+                text("SELECT COALESCE(SUM(weight_kg), 0) FROM DistribusiQurbanKomprehensif WHERE animal_id = :aid AND id != :did"),
+                {"aid": animal_id, "did": exclude_dist_id},
+            ).scalar()
+            or 0
+        )
+    else:
+        used_w = float(
+            db.execute(
+                text("SELECT COALESCE(SUM(weight_kg), 0) FROM DistribusiQurbanKomprehensif WHERE animal_id = :aid"),
+                {"aid": animal_id},
+            ).scalar()
+            or 0
+        )
+    rem_w = round(max(0.0, total_w - used_w), 2)
+    if total_w > 0 and weight_kg > rem_w + 0.001:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Berat distribusi ({weight_kg:.1f} kg) melebihi sisa daging hewan {animal.get('tag_number') or animal_id} ({rem_w:.1f} kg).",
+        )
+
+
 @api.post("/admin/qurban-distributions")
 def admin_create_qurban_distribution(payload: dict, user: dict = Depends(require_admin), db: Session = Depends(get_db)):
     aid = int(payload["animal_id"]) if payload.get("animal_id") else None
+    weight_kg = float(payload.get("weight_kg") or 0)
+    _validate_qurban_meat_quota(db, aid, weight_kg)
     db.execute(
         text(
             "INSERT INTO DistribusiQurbanKomprehensif (animal_id, recipient_name, recipient_address, weight_kg, package_count, distributed_at, officer_name, notes) "
@@ -2345,7 +3355,7 @@ def admin_create_qurban_distribution(payload: dict, user: dict = Depends(require
             "aid": aid,
             "rname": payload.get("recipient_name", ""),
             "raddr": payload.get("recipient_address", ""),
-            "weight": float(payload.get("weight_kg") or 0),
+            "weight": weight_kg,
             "pcnt": int(payload.get("package_count") or 1),
             "dat": payload.get("distributed_at") or None,
             "officer": payload.get("officer_name") or "Panitia Qurban Masjid BGC",
@@ -2359,6 +3369,8 @@ def admin_create_qurban_distribution(payload: dict, user: dict = Depends(require
 @api.put("/admin/qurban-distributions/{dist_id}")
 def admin_update_qurban_distribution(dist_id: int, payload: dict, user: dict = Depends(require_admin), db: Session = Depends(get_db)):
     aid = int(payload["animal_id"]) if payload.get("animal_id") else None
+    weight_kg = float(payload.get("weight_kg") or 0)
+    _validate_qurban_meat_quota(db, aid, weight_kg, exclude_dist_id=dist_id)
     db.execute(
         text(
             "UPDATE DistribusiQurbanKomprehensif SET animal_id=:aid, recipient_name=:rname, recipient_address=:raddr, "
@@ -2369,7 +3381,7 @@ def admin_update_qurban_distribution(dist_id: int, payload: dict, user: dict = D
             "aid": aid,
             "rname": payload.get("recipient_name", ""),
             "raddr": payload.get("recipient_address", ""),
-            "weight": float(payload.get("weight_kg") or 0),
+            "weight": weight_kg,
             "pcnt": int(payload.get("package_count") or 1),
             "dat": payload.get("distributed_at") or None,
             "officer": payload.get("officer_name") or "Panitia Qurban Masjid BGC",
@@ -2416,9 +3428,10 @@ def my_qurban_participants(current_user: dict = Depends(get_current_user), db: S
     return ok([dict(r) for r in rows])
 
 
+@api.get("/qurban/registrations")
 @api.get("/admin/qurban-participants")
 def admin_list_qurban_participants(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_roles(current_user, ("super_admin",))
+    _require_roles(current_user, ("super_admin", "marbot"))
     _ensure_qurban_animal_column(db)
     rows = db.execute(
         text(
@@ -2431,6 +3444,36 @@ def admin_list_qurban_participants(current_user: dict = Depends(get_current_user
         )
     ).mappings().all()
     return ok([dict(r) for r in rows])
+
+
+@api.put("/admin/qurban-participants/{part_id}/status")
+def admin_update_qurban_participant_status(
+    part_id: int,
+    status: Optional[str] = Query(None),
+    payload: Optional[dict] = None,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin",))
+    st = str(status or (payload or {}).get("status") or "").strip().lower()
+    if st == "success":
+        st = "paid"
+    if st not in ("pending", "paid", "failed", "expired", "cancelled"):
+        raise HTTPException(status_code=422, detail="Status pendaftaran qurban tidak valid.")
+    row = db.execute(text("SELECT id FROM PesertaQurbanKomprehensif WHERE id = :id"), {"id": part_id}).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Pendaftaran qurban tidak ditemukan.")
+    now = datetime.utcnow()
+    db.execute(
+        text(
+            "UPDATE PesertaQurbanKomprehensif SET payment_status = :st, "
+            "paid_at = CASE WHEN :st = 'paid' THEN COALESCE(paid_at, :now) ELSE paid_at END, "
+            "updated_at = :now WHERE id = :id"
+        ),
+        {"st": st, "now": now, "id": part_id},
+    )
+    db.commit()
+    return ok({"id": part_id, "payment_status": st}, message="Status pendaftaran qurban berhasil diperbarui.")
 
 
 @api.post("/admin/login")
@@ -2481,7 +3524,7 @@ def admin_login(body: LoginRequest, db: Session = Depends(get_db)):
     return ok({"user": user, "token": token}, message="Login berhasil.")
 
 
-@api.post("/admin/social-programs")
+@api.post("/admin/social-programs", dependencies=[Depends(_dep_super_admin)])
 def admin_create_social_program(body: SocialProgramRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin",))
     allowed = ("planning", "pending", "active", "in_progress", "completed", "cancelled")
@@ -2493,7 +3536,7 @@ def admin_create_social_program(body: SocialProgramRequest, current_user: dict =
     return ok({"id":res.lastrowid}, message="Program bansos berhasil dibuat.", status_code=201)
 
 
-@api.put("/admin/social-programs/{program_id}")
+@api.put("/admin/social-programs/{program_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_social_program(program_id: int, body: SocialProgramRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin",))
     allowed = ("planning", "pending", "active", "in_progress", "completed", "cancelled")
@@ -2520,11 +3563,16 @@ def admin_list_social_applications(current_user: dict = Depends(get_current_user
     return ok([dict(r) for r in rows])
 
 
-@api.post("/admin/social-applications/{application_id}/review")
+@api.post("/admin/social-applications/{application_id}/review", dependencies=[Depends(_dep_super_admin)])
 def admin_review_social_application(application_id: int, body: SocialReviewRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin",))
-    allowed = ("pending", "approved", "rejected", "completed")
-    status_value = body.status if body.status in allowed else "pending"
+    raw_st = (body.status or "pending").strip().lower()
+    if raw_st in ("completed", "selesai_disalurkan", "selesai disalurkan", "disalurkan", "done"):
+        raw_st = "distributed"
+    allowed = ("pending", "approved", "rejected", "distributed")
+    if raw_st not in allowed:
+        raise HTTPException(status_code=422, detail="Status pengajuan sosial tidak valid.")
+    status_value = raw_st
     now = datetime.utcnow()
     app_row = db.execute(
         text(
@@ -2533,15 +3581,27 @@ def admin_review_social_application(application_id: int, body: SocialReviewReque
         ),
         {"id": application_id},
     ).mappings().first()
+    if not app_row:
+        raise HTTPException(status_code=404, detail="Pengajuan bantuan sosial tidak ditemukan.")
     db.execute(
         text("UPDATE PengajuanSosial SET status=:status, notes=:notes, reviewed_by=:uid, reviewed_at=:now, updated_at=:now WHERE id=:id"),
         {"status": status_value, "notes": body.notes, "uid": current_user["id"], "now": now, "id": application_id},
     )
     ref_tag = f"BANSOS_APP_{application_id}"
-    if status_value in ("approved", "completed") and app_row and float(app_row.get("requested_amount") or 0) > 0:
+    if status_value in ("approved", "distributed") and float(app_row.get("requested_amount") or 0) > 0:
         exists_tx = db.execute(text("SELECT id FROM Transaksi WHERE notes=:ref AND deleted_at IS NULL LIMIT 1"), {"ref": ref_tag}).scalar()
         if not exists_tx:
-            cat_id = db.execute(text("SELECT id FROM KategoriTransaksi WHERE type='expense' ORDER BY id ASC LIMIT 1")).scalar() or 1
+            cat_id = (
+                db.execute(
+                    text(
+                        "SELECT id FROM KategoriTransaksi WHERE type='expense' "
+                        "AND (LOWER(name) LIKE '%sosial%' OR LOWER(name) LIKE '%bansos%' OR LOWER(name) LIKE '%santunan%') "
+                        "ORDER BY id ASC LIMIT 1"
+                    )
+                ).scalar()
+                or db.execute(text("SELECT id FROM KategoriTransaksi WHERE type='expense' ORDER BY id ASC LIMIT 1")).scalar()
+                or 1
+            )
             desc = f"Penyaluran Bansos: {app_row.get('applicant_name') or 'Pemohon'} ({app_row.get('program_name') or 'Program Sosial'})"
             db.execute(
                 text(
@@ -2574,14 +3634,14 @@ def admin_delete_social_application(application_id: int, current_user: dict = De
     return ok(message="Pengajuan sosial berhasil dihapus.")
 
 
-@api.post("/admin/announcements")
+@api.post("/admin/announcements", dependencies=[Depends(_dep_super_admin)])
 def admin_create_announcement(body: AnnouncementAdminRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user,("super_admin",)); now=datetime.utcnow(); pub=now if body.status=="published" else None
     exp = body.expires_at.strip() if body.expires_at and body.expires_at.strip() else None
     res=db.execute(text("INSERT INTO Pengumuman (title,content,status,is_pinned,expires_at,published_at,admin_id,created_at,updated_at) VALUES (:title,:content,:status,:pin,:exp,:pub,:uid,:now,:now)"),{"title":body.title,"content":body.content,"status":body.status if body.status in ("draft","published","completed","archived") else "published","pin":1 if body.is_pinned else 0,"exp":exp,"pub":pub,"uid":current_user["id"],"now":now}); db.commit()
     return ok({"id":res.lastrowid},message="Warta berhasil dibuat.",status_code=201)
 
-@api.put("/admin/announcements/{announcement_id}")
+@api.put("/admin/announcements/{announcement_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_announcement(announcement_id:int,body:AnnouncementAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); now=datetime.utcnow()
     exp = body.expires_at.strip() if body.expires_at and body.expires_at.strip() else None
@@ -2591,13 +3651,13 @@ def admin_update_announcement(announcement_id:int,body:AnnouncementAdminRequest,
 def admin_delete_announcement(announcement_id:int,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); db.execute(text("UPDATE Pengumuman SET deleted_at=:now,updated_at=:now WHERE id=:id"),{"now":datetime.utcnow(),"id":announcement_id}); db.commit(); return ok(message="Warta berhasil dihapus.")
 
-@api.post("/admin/events")
+@api.post("/admin/events", dependencies=[Depends(_dep_super_admin)])
 def admin_create_event(body:EventAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); now=datetime.utcnow()
     st = body.status if body.status in ("planned","ongoing","completed","cancelled") else "planned"
     res=db.execute(text("INSERT INTO Kegiatan (title,description,location,event_date,event_time,organizer,capacity,is_registration_open,status,admin_id,created_at,updated_at) VALUES (:title,:description,:location,:date,:time,:organizer,:capacity,:reg_open,:status,:uid,:now,:now)"),{"title":body.title,"description":body.description,"location":body.location,"date":body.event_date,"time":body.event_time,"organizer":body.organizer,"capacity":body.capacity,"reg_open":1 if body.is_registration_open else 0,"status":st,"uid":current_user["id"],"now":now}); db.commit(); return ok({"id":res.lastrowid},message="Kegiatan berhasil dibuat.",status_code=201)
 
-@api.put("/admin/events/{event_id}")
+@api.put("/admin/events/{event_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_event(event_id:int,body:EventAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",))
     st = body.status if body.status in ("planned","ongoing","completed","cancelled") else "planned"
@@ -2610,8 +3670,14 @@ def admin_update_event_registration_status(reg_id: int, payload: dict, current_u
     st = str(payload.get("status") or "registered").strip().lower()
     if st not in ("registered", "attended", "cancelled"):
         raise HTTPException(status_code=422, detail="Status pendaftar tidak valid.")
-    db.execute(text("UPDATE PendaftaranKegiatan SET status=:st, updated_at=:now WHERE id=:id"), {"st": st, "now": datetime.utcnow(), "id": reg_id})
-    db.commit()
+    try:
+        db.execute(text("UPDATE PendaftaranKegiatan SET status=:st, updated_at=:now WHERE id=:id"), {"st": st, "now": datetime.utcnow(), "id": reg_id})
+        db.commit()
+    except Exception:
+        db.rollback()
+        db.execute(text("ALTER TABLE PendaftaranKegiatan MODIFY COLUMN status ENUM('registered','attended','cancelled') NOT NULL DEFAULT 'registered'"))
+        db.execute(text("UPDATE PendaftaranKegiatan SET status=:st, updated_at=:now WHERE id=:id"), {"st": st, "now": datetime.utcnow(), "id": reg_id})
+        db.commit()
     return ok(None, "Status kehadiran pendaftar diperbarui.")
 
 
@@ -2623,7 +3689,7 @@ def admin_delete_event_registration(reg_id: int, current_user: dict = Depends(ge
     return ok(None, "Pendaftar berhasil dihapus dari kegiatan.")
 
 
-@api.post("/admin/upload-before-after")
+@api.post("/admin/upload-before-after", dependencies=[Depends(_dep_super_admin)])
 async def admin_upload_before_after(
     entity: str = Form(...),
     entity_id: int = Form(...),
@@ -2634,19 +3700,28 @@ async def admin_upload_before_after(
 ):
     _require_roles(current_user, ("super_admin",))
     table_map = {
-        "event": "Kegiatan",
         "campaign": "KampanyeDonasi",
         "report": "LaporanFasilitas",
         "bansos": "ProgramSosial",
     }
+    if entity.strip().lower() == "event":
+        raise HTTPException(status_code=422, detail="Foto Before/After tidak digunakan pada modul Kegiatan.")
     tbl = table_map.get(entity.strip().lower())
     if not tbl:
         raise HTTPException(status_code=422, detail="Entity tidak valid.")
-    col = "before_image_path" if kind.strip().lower() == "before" else "after_image_path"
+    if tbl == "LaporanFasilitas":
+        col = "image_path" if kind.strip().lower() == "before" else "after_image_path"
+    else:
+        col = "before_image_path" if kind.strip().lower() == "before" else "after_image_path"
     ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+    if not ext:
+        ct = (file.content_type or "").lower()
+        ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(ct, ".jpg")
+    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif", ".bmp", ".heic", ".heif"):
         raise HTTPException(status_code=422, detail="Format gambar harus JPG, PNG, WEBP, atau GIF.")
     content = await file.read()
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="Ukuran gambar maksimal 15 MB.")
     filename = f"{entity}_{entity_id}_{kind}_{uuid.uuid4().hex[:8]}{ext}"
     ba_dir = os.path.join(STORAGE_DIR, "before_after")
     os.makedirs(ba_dir, exist_ok=True)
@@ -2661,13 +3736,13 @@ async def admin_upload_before_after(
 def admin_delete_event(event_id:int,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); db.execute(text("UPDATE Kegiatan SET deleted_at=:now,updated_at=:now WHERE id=:id"),{"now":datetime.utcnow(),"id":event_id}); db.commit(); return ok(message="Kegiatan berhasil dihapus.")
 
-@api.post("/admin/donation-campaigns")
+@api.post("/admin/donation-campaigns", dependencies=[Depends(_dep_super_admin)])
 def admin_create_campaign(body: CampaignAdminRequest, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user,("super_admin",)); now=datetime.utcnow()
     st = body.status if body.status in ("active","completed","cancelled") else "active"
     res=db.execute(text("INSERT INTO KampanyeDonasi (title,description,target_amount,collected_amount,start_date,end_date,status,admin_id,created_at,updated_at) VALUES (:title,:description,:target,0,:start,:end,:status,:uid,:now,:now)"),{"title":body.title,"description":body.description,"target":body.target_amount,"start":body.start_date,"end":body.end_date,"status":st,"uid":current_user["id"],"now":now}); db.commit(); return ok({"id":res.lastrowid},message="Kampanye berhasil dibuat.",status_code=201)
 
-@api.put("/admin/donation-campaigns/{campaign_id}")
+@api.put("/admin/donation-campaigns/{campaign_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_campaign(campaign_id:int,body:CampaignAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",))
     st = body.status if body.status in ("active","completed","cancelled") else "active"
@@ -2679,11 +3754,11 @@ def admin_delete_campaign(campaign_id:int,current_user:dict=Depends(get_current_
     db.execute(text("DELETE FROM Donasi WHERE campaign_id=:id"),{"id":campaign_id})
     db.execute(text("UPDATE KampanyeDonasi SET deleted_at=:now,updated_at=:now WHERE id=:id"),{"now":datetime.utcnow(),"id":campaign_id}); db.commit(); return ok(message="Kampanye berhasil dihapus.")
 
-@api.post("/admin/transactions")
+@api.post("/admin/transactions", dependencies=[Depends(_dep_super_admin)])
 def admin_create_transaction(body:TransactionAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); now=datetime.utcnow(); res=db.execute(text("INSERT INTO Transaksi (type,category_id,description,amount,transaction_date,status,admin_id,created_by,notes,created_at,updated_at) VALUES (:type,:category,:description,:amount,:date,'verified',:uid,:uid,:notes,:now,:now)"),{"type":body.type,"category":body.category_id,"description":body.description,"amount":body.amount,"date":body.transaction_date,"uid":current_user["id"],"notes":body.notes,"now":now}); db.commit(); return ok({"id":res.lastrowid},message="Transaksi berhasil dicatat.",status_code=201)
 
-@api.put("/admin/transactions/{transaction_id}")
+@api.put("/admin/transactions/{transaction_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_transaction(transaction_id:int,body:TransactionAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",))
     db.execute(text("UPDATE Transaksi SET type=:type,category_id=:category,description=:description,amount=:amount,transaction_date=:date,notes=:notes,updated_at=:now WHERE id=:id"),{"type":body.type,"category":body.category_id,"description":body.description,"amount":body.amount,"date":body.transaction_date,"notes":body.notes,"now":datetime.utcnow(),"id":transaction_id})
@@ -2706,14 +3781,25 @@ def admin_create_tx_category(payload: dict, current_user: dict = Depends(get_cur
     db.commit()
     return ok(None, "Kategori transaksi berhasil ditambahkan.")
 
-@api.post("/admin/tasks")
-def admin_create_task(body:TaskAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
-    _require_roles(current_user,("super_admin",)); now=datetime.utcnow(); res=db.execute(text("INSERT INTO TugasPemeliharaan (title,description,location,priority,status,assigned_to,assigned_by,due_date,created_at,updated_at) VALUES (:title,:description,:location,:priority,'pending',:assigned,:uid,:due,:now,:now)"),{"title":body.title,"description":body.description,"location":body.location,"priority":body.priority,"assigned":body.assigned_to,"uid":current_user["id"],"due":body.due_date,"now":now}); db.commit(); return ok({"id":res.lastrowid},message="Tugas berhasil dibuat.",status_code=201)
+def _resolve_task_assignee(db: Session, requested_id: Optional[int], fallback_uid: int) -> int:
+    if requested_id and int(requested_id) > 0:
+        exists = db.execute(text("SELECT id FROM Pengguna WHERE id = :id AND deleted_at IS NULL"), {"id": int(requested_id)}).scalar()
+        if exists:
+            return int(exists)
+    marbot_id = db.execute(text("SELECT id FROM Pengguna WHERE role = 'marbot' AND is_active = 1 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1")).scalar()
+    return int(marbot_id or fallback_uid)
 
-@api.put("/admin/tasks/{task_id}")
+@api.post("/admin/tasks", dependencies=[Depends(_dep_super_admin)])
+def admin_create_task(body:TaskAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
+    _require_roles(current_user,("super_admin",)); now=datetime.utcnow()
+    assigned = _resolve_task_assignee(db, body.assigned_to, int(current_user["id"]))
+    res=db.execute(text("INSERT INTO TugasPemeliharaan (title,description,location,priority,status,assigned_to,assigned_by,due_date,created_at,updated_at) VALUES (:title,:description,:location,:priority,'pending',:assigned,:uid,:due,:now,:now)"),{"title":body.title,"description":body.description,"location":body.location,"priority":body.priority,"assigned":assigned,"uid":current_user["id"],"due":body.due_date,"now":now}); db.commit(); return ok({"id":res.lastrowid},message="Tugas berhasil dibuat.",status_code=201)
+
+@api.put("/admin/tasks/{task_id}", dependencies=[Depends(_dep_super_admin)])
 def admin_update_task(task_id:int,body:TaskAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",))
-    db.execute(text("UPDATE TugasPemeliharaan SET title=:title,description=:description,location=:location,priority=:priority,assigned_to=:assigned,due_date=:due,updated_at=:now WHERE id=:id"),{"title":body.title,"description":body.description,"location":body.location,"priority":body.priority,"assigned":body.assigned_to,"due":body.due_date,"now":datetime.utcnow(),"id":task_id})
+    assigned = _resolve_task_assignee(db, body.assigned_to, int(current_user["id"]))
+    db.execute(text("UPDATE TugasPemeliharaan SET title=:title,description=:description,location=:location,priority=:priority,assigned_to=:assigned,due_date=:due,updated_at=:now WHERE id=:id"),{"title":body.title,"description":body.description,"location":body.location,"priority":body.priority,"assigned":assigned,"due":body.due_date,"now":datetime.utcnow(),"id":task_id})
     db.commit()
     return ok(message="Tugas berhasil diperbarui.")
 
@@ -2723,21 +3809,177 @@ def admin_delete_task(task_id:int,current_user:dict=Depends(get_current_user),db
 
 @api.post("/admin/users/{user_id}/ban")
 def admin_ban_user(user_id:int,body:UserBanAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
-    _require_roles(current_user,("super_admin",)); db.execute(text("UPDATE Pengguna SET banned_until=:until,updated_at=:now WHERE id=:id"),{"until":datetime.utcnow()+timedelta(days=max(0,body.days)) if body.days>0 else None,"now":datetime.utcnow(),"id":user_id}); db.commit(); return ok(message="Status pengguna berhasil diperbarui.")
+    _require_roles(current_user,("super_admin",))
+    if user_id == current_user["id"] and body.days > 0:
+        raise HTTPException(status_code=422, detail="Tidak dapat memblokir akun sendiri.")
+    db.execute(text("UPDATE Pengguna SET banned_until=:until,updated_at=:now WHERE id=:id"),{"until":datetime.utcnow()+timedelta(days=max(0,body.days)) if body.days>0 else None,"now":datetime.utcnow(),"id":user_id}); db.commit(); return ok(message="Status pengguna berhasil diperbarui.")
+
+def _purge_user_and_associated_data(db: Session, user_id: int) -> None:
+    """Hapus seluruh data milik/terkait pengguna secara menyeluruh beserta akunnya."""
+    # 1. Kampanye donasi & donasi milik user
+    don_tx_ids = [
+        int(r[0])
+        for r in db.execute(
+            text(
+                "SELECT DISTINCT transaction_id FROM Donasi "
+                "WHERE transaction_id IS NOT NULL AND (user_id = :uid OR campaign_id IN (SELECT id FROM KampanyeDonasi WHERE admin_id = :uid))"
+            ),
+            {"uid": user_id},
+        ).fetchall()
+    ]
+    admin_camp_ids = [
+        int(r[0])
+        for r in db.execute(text("SELECT id FROM KampanyeDonasi WHERE admin_id = :uid"), {"uid": user_id}).fetchall()
+    ]
+    for cid in admin_camp_ids:
+        db.execute(text("DELETE FROM Donasi WHERE campaign_id = :cid"), {"cid": cid})
+    if admin_camp_ids:
+        db.execute(text("DELETE FROM KampanyeDonasi WHERE admin_id = :uid"), {"uid": user_id})
+
+    affected_camp_ids = [
+        int(r[0])
+        for r in db.execute(
+            text("SELECT DISTINCT campaign_id FROM Donasi WHERE user_id = :uid AND campaign_id IS NOT NULL"),
+            {"uid": user_id},
+        ).fetchall()
+    ]
+    db.execute(text("DELETE FROM Donasi WHERE user_id = :uid"), {"uid": user_id})
+    for tid in don_tx_ids:
+        db.execute(text("DELETE FROM AuditTransaksi WHERE transaction_id = :tid"), {"tid": tid})
+        db.execute(text("DELETE FROM Transaksi WHERE id = :tid"), {"tid": tid})
+    for cid in affected_camp_ids:
+        total_paid = (
+            db.execute(
+                text(
+                    "SELECT COALESCE(SUM(amount), 0) FROM Donasi "
+                    "WHERE campaign_id = :cid AND payment_status = 'success'"
+                ),
+                {"cid": cid},
+            ).scalar()
+            or 0
+        )
+        db.execute(
+            text("UPDATE KampanyeDonasi SET collected_amount = :tot, updated_at = NOW() WHERE id = :cid"),
+            {"tot": total_paid, "cid": cid},
+        )
+
+    # 2. Pengajuan bansos & program sosial (termasuk mutasi kas BANSOS_APP_*)
+    social_app_ids = [
+        int(r[0])
+        for r in db.execute(
+            text(
+                "SELECT id FROM PengajuanSosial WHERE user_id = :uid "
+                "OR program_id IN (SELECT id FROM ProgramSosial WHERE admin_id = :uid)"
+            ),
+            {"uid": user_id},
+        ).fetchall()
+    ]
+    for app_id in social_app_ids:
+        ref_note = f"BANSOS_APP_{app_id}"
+        db.execute(
+            text("DELETE FROM AuditTransaksi WHERE transaction_id IN (SELECT id FROM Transaksi WHERE notes = :ref)"),
+            {"ref": ref_note},
+        )
+        db.execute(text("DELETE FROM Transaksi WHERE notes = :ref"), {"ref": ref_note})
+
+    db.execute(text("DELETE FROM PengajuanSosial WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(
+        text("DELETE FROM PengajuanSosial WHERE program_id IN (SELECT id FROM ProgramSosial WHERE admin_id = :uid)"),
+        {"uid": user_id},
+    )
+    db.execute(
+        text("DELETE FROM DistribusiSosial WHERE program_id IN (SELECT id FROM ProgramSosial WHERE admin_id = :uid)"),
+        {"uid": user_id},
+    )
+    db.execute(text("DELETE FROM DistribusiSosial WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM ProgramSosial WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE PengajuanSosial SET reviewed_by = NULL WHERE reviewed_by = :uid"), {"uid": user_id})
+
+    # 3. Laporan fasilitas & tugas pemeliharaan
+    db.execute(text("DELETE FROM LaporanFasilitas WHERE reported_by = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE LaporanFasilitas SET acknowledged_by = NULL WHERE acknowledged_by = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE LaporanFasilitas SET resolved_by = NULL WHERE resolved_by = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM TugasPemeliharaan WHERE assigned_to = :uid OR assigned_by = :uid"), {"uid": user_id})
+
+    # 4. Pendaftaran kegiatan, kegiatan & pengumuman
+    db.execute(text("DELETE FROM PendaftaranKegiatan WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(
+        text("DELETE FROM PendaftaranKegiatan WHERE event_id IN (SELECT id FROM Kegiatan WHERE admin_id = :uid)"),
+        {"uid": user_id},
+    )
+    db.execute(text("DELETE FROM Kegiatan WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM Pengumuman WHERE admin_id = :uid"), {"uid": user_id})
+
+    # 5. Zakat & Qurban milik user
+    db.execute(text("DELETE FROM TransaksiZakat WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE TransaksiZakat SET receiver_officer_id = NULL WHERE receiver_officer_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM CatatanZakat WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM DistribusiZakat WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM PesertaQurbanKomprehensif WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM ProgramQurban WHERE admin_id = :uid"), {"uid": user_id})
+
+    # 6. Transaksi kas, alokasi, realisasi, inventaris & referensi audit lainnya
+    db.execute(
+        text(
+            "DELETE FROM AuditTransaksi WHERE performed_by = :uid "
+            "OR transaction_id IN (SELECT id FROM Transaksi WHERE created_by = :uid OR admin_id = :uid)"
+        ),
+        {"uid": user_id},
+    )
+    db.execute(text("DELETE FROM Transaksi WHERE created_by = :uid OR admin_id = :uid"), {"uid": user_id})
+    db.execute(
+        text(
+            "DELETE FROM RealisasiProgram WHERE admin_id = :uid "
+            "OR allocation_id IN (SELECT id FROM AlokasiProgram WHERE admin_id = :uid)"
+        ),
+        {"uid": user_id},
+    )
+    db.execute(text("DELETE FROM AlokasiProgram WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM Inventaris WHERE admin_id = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE AlokasiProgram SET published_by = NULL WHERE published_by = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE Mustahik SET verified_by = NULL WHERE verified_by = :uid"), {"uid": user_id})
+    db.execute(text("UPDATE RingkasanKeuangan SET published_by = NULL WHERE published_by = :uid"), {"uid": user_id})
+
+    # 7. Log aktivitas, sesi & akun pengguna
+    db.execute(text("DELETE FROM LogAktivitas WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM Sesi WHERE user_id = :uid"), {"uid": user_id})
+    db.execute(text("DELETE FROM Pengguna WHERE id = :uid"), {"uid": user_id})
+
 
 @api.delete("/admin/users/{user_id}")
 def admin_delete_user(user_id:int,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
-    _require_roles(current_user,("super_admin",)); db.execute(text("UPDATE Pengguna SET deleted_at=:now,updated_at=:now WHERE id=:id"),{"now":datetime.utcnow(),"id":user_id}); db.commit(); return ok(message="Pengguna berhasil dihapus.")
+    _require_roles(current_user,("super_admin",))
+    if user_id == current_user["id"]:
+        raise HTTPException(status_code=422, detail="Tidak dapat menghapus akun sendiri.")
+    target = db.execute(text("SELECT id, name, role FROM Pengguna WHERE id = :id"), {"id": user_id}).mappings().first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Pengguna tidak ditemukan.")
+    target_name = target["name"]
+    target_role = target["role"]
+    _purge_user_and_associated_data(db, user_id)
+    db.commit()
+    _log_activity(
+        db,
+        current_user["id"],
+        current_user["name"],
+        "delete_user_cascade",
+        "Pengguna",
+        user_id,
+        f"Menghapus akun {target_name} ({target_role}) beserta seluruh data terkait.",
+    )
+    return ok(message="Pengguna beserta seluruh data terkait berhasil dihapus.")
 
-@api.put("/admin/users/{user_id}/role")
+@api.put("/admin/users/{user_id}/role", dependencies=[Depends(_dep_super_admin)])
 def admin_update_user_role(user_id:int,body:UserRoleAdminRequest,current_user:dict=Depends(get_current_user),db:Session=Depends(get_db)):
     _require_roles(current_user,("super_admin",)); role=body.role
     if role not in ("jamaah","marbot","super_admin"): raise HTTPException(status_code=422,detail="Role tidak valid.")
+    if user_id == current_user["id"] and role != "super_admin":
+        raise HTTPException(status_code=422, detail="Tidak dapat menurunkan role akun sendiri.")
     db.execute(text("UPDATE Pengguna SET role=:role,updated_at=:now WHERE id=:id"),{"role":role,"now":datetime.utcnow(),"id":user_id}); db.commit(); return ok(message="Role pengguna berhasil diperbarui.")
 
 @api.get("/admin/overview")
 def admin_overview(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    _require_roles(current_user, ("super_admin",))
+    _require_roles(current_user, ("super_admin", "marbot"))
     data = {
         "users": db.execute(text("SELECT COUNT(*) FROM Pengguna WHERE deleted_at IS NULL")).scalar() or 0,
         "announcements": db.execute(text("SELECT COUNT(*) FROM Pengumuman WHERE deleted_at IS NULL")).scalar() or 0,
@@ -2747,12 +3989,15 @@ def admin_overview(current_user: dict = Depends(get_current_user), db: Session =
         "tasks": db.execute(text("SELECT COUNT(*) FROM TugasPemeliharaan WHERE deleted_at IS NULL")).scalar() or 0,
         "facility_reports": db.execute(text("SELECT COUNT(*) FROM LaporanFasilitas")).scalar() or 0,
     }
-    income = db.execute(text("SELECT COALESCE(SUM(amount),0) FROM Transaksi WHERE type='income' AND deleted_at IS NULL")).scalar() or 0
-    expense = db.execute(text("SELECT COALESCE(SUM(amount),0) FROM Transaksi WHERE type='expense' AND deleted_at IS NULL")).scalar() or 0
-    data.update({"income": float(income), "expense": float(expense), "balance": float(income) - float(expense)})
+    summary = db.execute(text("SELECT opening_balance FROM RingkasanKeuangan WHERE is_published = 1 ORDER BY period_start DESC LIMIT 1")).mappings().first()
+    opening = float(summary["opening_balance"] or 0) if summary else 0.0
+    income = db.execute(text("SELECT COALESCE(SUM(amount),0) FROM Transaksi WHERE type='income' AND status='verified' AND deleted_at IS NULL")).scalar() or 0
+    expense = db.execute(text("SELECT COALESCE(SUM(amount),0) FROM Transaksi WHERE type='expense' AND status='verified' AND deleted_at IS NULL")).scalar() or 0
+    data.update({"income": float(income), "expense": float(expense), "balance": opening + float(income) - float(expense)})
     return ok(data)
 
 
+@api.get("/marbot/tasks")
 @api.get("/admin/tasks")
 def admin_list_tasks(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin", "marbot"))
@@ -2770,6 +4015,7 @@ def marbot_update_task_status(task_id: int, body: TaskStatusRequest, current_use
     return ok(message="Status tugas diperbarui.")
 
 
+@api.get("/marbot/facility-reports")
 @api.get("/my-facility-reports")
 def my_facility_reports(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.execute(
@@ -2843,14 +4089,21 @@ async def upload_facility_report_photo(
         raise HTTPException(status_code=403, detail="Akses ditolak.")
 
     ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
-        raise HTTPException(status_code=422, detail="Format foto harus JPG, PNG, atau WEBP.")
+    if not ext:
+        ct = (file.content_type or "").lower()
+        ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(ct, ".jpg")
+    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".jfif", ".bmp", ".heic", ".heif"):
+        raise HTTPException(status_code=422, detail="Format foto harus JPG, PNG, WEBP, atau GIF.")
     content = await file.read()
-    if len(content) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=422, detail="Ukuran foto maksimal 5 MB.")
+    if not content:
+        raise HTTPException(status_code=422, detail="File foto kosong.")
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=422, detail="Ukuran foto maksimal 15 MB.")
 
+    rep_dir = os.path.join(STORAGE_DIR, "reports")
+    os.makedirs(rep_dir, exist_ok=True)
     fname = f"report_{report_id}_{kind}_{uuid.uuid4().hex[:8]}{ext}"
-    dest = os.path.join(STORAGE_DIR, "reports", fname)
+    dest = os.path.join(rep_dir, fname)
     with open(dest, "wb") as f:
         f.write(content)
 
@@ -2867,12 +4120,19 @@ async def upload_facility_report_photo(
 @api.get("/admin/facility-reports")
 def admin_list_facility_reports(current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin", "marbot"))
-    rows = db.execute(text("SELECT r.*, u.name AS reporter_name FROM LaporanFasilitas r LEFT JOIN Pengguna u ON u.id=r.reported_by ORDER BY r.id DESC")).mappings().all()
+    rows = db.execute(
+        text(
+            "SELECT r.*, u.name AS reporter_name "
+            "FROM LaporanFasilitas r "
+            "INNER JOIN Pengguna u ON u.id = r.reported_by AND u.deleted_at IS NULL "
+            "ORDER BY r.id DESC"
+        )
+    ).mappings().all()
     return ok([dict(r) for r in rows])
 
 
-@api.put("/admin/facility-reports/{report_id}/status")
-@api.post("/admin/facility-reports/{report_id}/status")
+@api.put("/admin/facility-reports/{report_id}/status", dependencies=[Depends(_dep_admin_or_marbot)])
+@api.post("/admin/facility-reports/{report_id}/status", dependencies=[Depends(_dep_admin_or_marbot)])
 def admin_update_facility_report_status(
     report_id: int,
     body: FacilityReportStatusRequest,
@@ -2884,16 +4144,19 @@ def admin_update_facility_report_status(
     if new_status not in ("open", "acknowledged", "in_progress", "resolved"):
         raise HTTPException(status_code=422, detail="Status laporan tidak valid.")
 
-    row = db.execute(text("SELECT id, title FROM LaporanFasilitas WHERE id = :id"), {"id": report_id}).mappings().first()
+    row = db.execute(text("SELECT id, title, notes FROM LaporanFasilitas WHERE id = :id"), {"id": report_id}).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Laporan fasilitas tidak ditemukan.")
+
+    cleaned_notes = body.notes.strip() if isinstance(body.notes, str) else None
+    final_notes = cleaned_notes if (cleaned_notes is not None and cleaned_notes != "") else row["notes"]
 
     now = datetime.utcnow()
     db.execute(
         text(
             "UPDATE LaporanFasilitas SET "
             "status = :st, "
-            "notes = COALESCE(:notes, notes), "
+            "notes = :notes, "
             "acknowledged_by = CASE WHEN :st IN ('acknowledged','in_progress','resolved') THEN COALESCE(acknowledged_by, :uid) ELSE acknowledged_by END, "
             "resolved_by = CASE WHEN :st = 'resolved' THEN :uid ELSE resolved_by END, "
             "after_image_path = COALESCE(:after_img, after_image_path), "
@@ -2902,7 +4165,7 @@ def admin_update_facility_report_status(
         ),
         {
             "st": new_status,
-            "notes": body.notes,
+            "notes": final_notes,
             "uid": current_user["id"],
             "after_img": body.after_image_path,
             "now": now,
@@ -2935,7 +4198,8 @@ def admin_list_donations(current_user: dict = Depends(get_current_user), db: Ses
     _require_roles(current_user, ("super_admin",))
     rows = db.execute(
         text(
-            "SELECT d.*, u.name AS donor_name, u.email AS donor_email, c.title AS campaign_title, "
+            "SELECT d.*, COALESCE(NULLIF(d.midtrans_order_id, ''), CONCAT('DON-MANUAL-', d.id)) AS order_id, "
+            "u.name AS donor_name, u.email AS donor_email, c.title AS campaign_title, "
             "CASE WHEN (c.end_date IS NOT NULL AND c.end_date < CURDATE()) OR c.collected_amount >= c.target_amount THEN 'completed' ELSE c.status END AS campaign_status "
             "FROM Donasi d LEFT JOIN Pengguna u ON u.id=d.user_id "
             "INNER JOIN KampanyeDonasi c ON c.id=d.campaign_id AND c.deleted_at IS NULL "
@@ -2945,20 +4209,60 @@ def admin_list_donations(current_user: dict = Depends(get_current_user), db: Ses
     return ok([dict(r) for r in rows])
 
 
+@api.put("/admin/donations/{donation_id}/status")
+def admin_update_donation_status(
+    donation_id: int,
+    status: Optional[str] = Query(None),
+    payload: Optional[dict] = None,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin",))
+    row = db.execute(text("SELECT id, campaign_id, payment_status, amount FROM Donasi WHERE id = :id"), {"id": donation_id}).mappings().first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Transaksi donasi tidak ditemukan.")
+    raw_status = status or (payload or {}).get("status")
+    st = str(raw_status).strip().lower() if raw_status is not None and str(raw_status).strip() != "" else str(row["payment_status"] or "pending").strip().lower()
+    if st == "paid":
+        st = "success"
+    if st not in ("pending", "success", "failed", "expired", "cancelled"):
+        raise HTTPException(status_code=422, detail="Status donasi tidak valid.")
+    raw_amount = (payload or {}).get("amount")
+    new_amount = float(raw_amount) if raw_amount is not None else float(row["amount"] or 0)
+    if new_amount < 1000:
+        raise HTTPException(status_code=422, detail="Nominal donasi minimal Rp 1.000.")
+    now = datetime.utcnow()
+    db.execute(
+        text(
+            "UPDATE Donasi SET payment_status = :st, amount = :amt, "
+            "paid_at = CASE WHEN :st = 'success' THEN COALESCE(paid_at, :now) ELSE paid_at END, "
+            "updated_at = :now WHERE id = :id"
+        ),
+        {"st": st, "amt": new_amount, "now": now, "id": donation_id},
+    )
+    if row["campaign_id"]:
+        _recalc_campaign_collected(db, int(row["campaign_id"]))
+    db.commit()
+    return ok({"id": donation_id, "payment_status": st, "amount": new_amount}, message="Status donasi berhasil diperbarui.")
+
+
+@api.put("/admin/donations/{donation_id}")
+def admin_update_donation(
+    donation_id: int,
+    payload: dict,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return admin_update_donation_status(donation_id=donation_id, status=payload.get("status"), payload=payload, current_user=current_user, db=db)
+
+
 @api.delete("/admin/donations/{donation_id}")
 def admin_delete_donation(donation_id: int, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     _require_roles(current_user, ("super_admin",))
     row = db.execute(text("SELECT campaign_id FROM Donasi WHERE id=:id"), {"id": donation_id}).mappings().first()
     db.execute(text("DELETE FROM Donasi WHERE id=:id"), {"id": donation_id})
     if row and row["campaign_id"]:
-        db.execute(
-            text(
-                "UPDATE KampanyeDonasi SET collected_amount = ("
-                "SELECT COALESCE(SUM(amount), 0) FROM Donasi WHERE campaign_id = :cid AND payment_status = 'paid'"
-                ") WHERE id = :cid"
-            ),
-            {"cid": row["campaign_id"]},
-        )
+        _recalc_campaign_collected(db, int(row["campaign_id"]))
     db.commit()
     return ok(None, "Transaksi donasi berhasil dihapus.")
 
@@ -3030,7 +4334,7 @@ def admin_list_event_participants(event_id: int, current_user: dict = Depends(ge
             "u.name, u.email, u.phone, u.address, u.avatar "
             "FROM PendaftaranKegiatan er "
             "JOIN Pengguna u ON u.id = er.user_id "
-            "WHERE er.event_id = :event_id AND er.status = 'registered' "
+            "WHERE er.event_id = :event_id AND er.status IN ('registered', 'attended') "
             "AND u.deleted_at IS NULL "
             "ORDER BY er.registered_at DESC, er.id DESC"
         ),
@@ -3151,7 +4455,11 @@ def _collect_report_data(db: Session) -> dict:
 
 
 @api.get("/reports/export/pdf")
-def export_report_pdf(db: Session = Depends(get_db)):
+def export_report_pdf(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin", "marbot"))
     from fpdf import FPDF
 
     data = _collect_report_data(db)
@@ -3230,7 +4538,11 @@ def export_report_pdf(db: Session = Depends(get_db)):
 
 
 @api.get("/reports/export/excel")
-def export_report_excel(db: Session = Depends(get_db)):
+def export_report_excel(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _require_roles(current_user, ("super_admin", "marbot"))
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -3447,7 +4759,6 @@ def export_finance_pdf(
     # 1. Ringkasan Saldo Kas Operasional
     section_title("1. RINGKASAN SALDO KAS OPERASIONAL MASJID")
     summary_rows = [
-        ("Saldo Awal Periode", rp(report["opening_balance"]), False),
         ("Total Pemasukan Kas (Terverifikasi)", rp(report["total_income"]), False),
         ("Total Pengeluaran Kas (Terverifikasi)", rp(report["total_expense"]), False),
         ("Saldo Akhir Kas Operasional", rp(report["ending_balance"]), True),
@@ -3524,8 +4835,9 @@ def export_finance_pdf(
 
     # 4. Rekapitulasi Dana Terikat (Amanah) — Terpisah dari Kas Operasional
     rf = report["restricted_funds"]
-    section_title("4. REKAPITULASI DANA TERIKAT / AMANAH (TERPISAH DARI KAS OPERASIONAL)")
-    rf_cols = [("Program Dana Terikat", usable_w - 108, "L"), ("Terkumpul", 36, "R"), ("Tersalurkan", 36, "R"), ("Keterangan", 36, "L")]
+    # 4. Rekapitulasi Dana Terikat / Amanah - UANG (Rp saja, terpisah dari barang & kas operasional)
+    section_title("4. REKAPITULASI DANA TERIKAT / AMANAH - UANG (TERPISAH DARI KAS OPERASIONAL)")
+    rf_cols = [("Program Dana Terikat (Uang)", usable_w - 108, "L"), ("Terkumpul (Rp)", 36, "R"), ("Tersalurkan (Rp)", 36, "R"), ("Keterangan", 36, "L")]
     pdf.set_fill_color(6, 95, 70)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Times", "B", 8.5)
@@ -3534,21 +4846,118 @@ def export_finance_pdf(
     pdf.ln()
     pdf.set_text_color(15, 23, 42)
     pdf.set_font("Times", "", 8.5)
+    q_dist_kg = float(rf["qurban"].get("total_distributed_kg", 0))
+    q_total_kg = float(rf["qurban"].get("total_meat_kg", 0))
+    q_rem_kg = float(rf["qurban"].get("remaining_meat_kg", 0))
+    q_animal_cnt = int(rf["qurban"].get("animal_count", 0))
+    q_dist_cnt = int(rf["qurban"].get("dist_count", 0))
+    q_dist_pkgs = int(rf["qurban"].get("total_packages", 0))
+    don_dist_total = float(rf["donations"].get("total_distributed", 0))
+    don_rem_total = float(rf["donations"].get("remaining_amount", 0))
+
     rf_rows = [
-        ("Kampanye Donasi Masjid", rp(rf["donations"]["total_collected"]), "-", f"{rf['donations']['campaign_count']} kampanye aktif"),
-        ("Dana Zakat (Uang)", rp(rf["zakat"]["total_collected"]), rp(rf["zakat"]["total_distributed"]), f"Sisa: {rp(rf['zakat']['remaining_amount'])}"),
-        ("Dana Zakat (Beras)", f"{rf['zakat']['rice_collected_kg']:.1f} kg", f"{rf['zakat']['rice_distributed_kg']:.1f} kg", f"{rf['zakat']['tx_count']} trx / {rf['zakat']['dist_count']} salur"),
-        ("Dana Qurban", rp(rf["qurban"]["total_collected"]), "-", f"{rf['qurban']['participants_count']} peserta ({rf['qurban']['total_shares']} bagian)"),
+        ("Kampanye Donasi Masjid (Total)", rp(rf["donations"]["total_collected"]), rp(don_dist_total), f"Sisa: {rp(don_rem_total)}"),
     ]
+    for camp in rf["donations"].get("campaigns", []):
+        rf_rows.append((f"  - {camp['title']}", rp(camp["collected_amount"]), rp(camp.get("disbursed_amount", 0)), f"Sisa: {rp(camp.get('remaining_amount', 0))}"))
+    rf_rows.extend([
+        ("Dana Zakat (Uang)", rp(rf["zakat"]["total_collected"]), rp(rf["zakat"]["total_distributed"]), f"Sisa: {rp(rf['zakat']['remaining_amount'])}"),
+        ("Dana Qurban (Uang Pendaftaran)", rp(rf["qurban"]["total_collected"]), "Beli Hewan", f"{rf['qurban']['participants_count']} peserta ({q_animal_cnt} ekor)"),
+    ])
     for prog, col_in, col_out, note in rf_rows:
         pdf.cell(rf_cols[0][1], 6, safe_txt(prog, 40), border=1)
         pdf.cell(rf_cols[1][1], 6, safe_txt(col_in, 24), border=1, align="R")
         pdf.cell(rf_cols[2][1], 6, safe_txt(col_out, 24), border=1, align="R")
-        pdf.cell(rf_cols[3][1], 6, safe_txt(note, 26), border=1)
+        pdf.cell(rf_cols[3][1], 6, safe_txt(note, 28), border=1)
         pdf.ln()
     pdf.set_font("Times", "I", 8)
     pdf.set_text_color(71, 85, 105)
-    pdf.cell(0, 5, "Catatan: Sesuai standar akuntansi masjid (ISAK 35), dana terikat (Zakat, Qurban, Kampanye) dicatat terpisah dari Kas Operasional.", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 5, "Catatan: Sesuai ISAK 35, dana terikat dicatat terpisah dari Kas Operasional. Dana Qurban dikonversi ke hewan & dibagikan sebagai daging.", new_x="LMARGIN", new_y="NEXT")
+
+    # 5. Rekapitulasi Distribusi Barang (Non-Tunai: Beras & Daging Qurban)
+    section_title("5. REKAPITULASI DISTRIBUSI BARANG / NON-TUNAI (BERAS & DAGING QURBAN)")
+    brg_cols = [("Jenis Barang", usable_w - 108, "L"), ("Masuk / Stok", 36, "R"), ("Tersalurkan", 36, "R"), ("Sisa / Keterangan", 36, "L")]
+    pdf.set_fill_color(6, 95, 70)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Times", "B", 8.5)
+    for h_txt, w, al in brg_cols:
+        pdf.cell(w, 6.5, h_txt, border=1, align=al, fill=True)
+    pdf.ln()
+    pdf.set_text_color(15, 23, 42)
+    pdf.set_font("Times", "", 8.5)
+    z_rice_rem = float(rf["zakat"].get("rice_remaining_kg", 0))
+    brg_rows = [
+        ("Zakat Fitrah (Beras)", f"{rf['zakat']['rice_collected_kg']:.1f} kg", f"{rf['zakat']['rice_distributed_kg']:.1f} kg", f"Sisa: {z_rice_rem:.1f} kg"),
+        ("Daging Qurban", f"{q_total_kg:.1f} kg ({q_animal_cnt} ekor)", f"{q_dist_kg:.1f} kg ({q_dist_pkgs} pkt)" if q_dist_cnt > 0 else "0.0 kg", f"Sisa: {q_rem_kg:.1f} kg"),
+    ]
+    for prog, col_in, col_out, note in brg_rows:
+        pdf.cell(brg_cols[0][1], 6, safe_txt(prog, 40), border=1)
+        pdf.cell(brg_cols[1][1], 6, safe_txt(col_in, 24), border=1, align="R")
+        pdf.cell(brg_cols[2][1], 6, safe_txt(col_out, 24), border=1, align="R")
+        pdf.cell(brg_cols[3][1], 6, safe_txt(note, 28), border=1)
+        pdf.ln()
+
+    # Rincian Penyaluran Kampanye Donasi (jika ada)
+    c_dists = rf["donations"].get("distributions", [])
+    if c_dists:
+        section_title(f"RINCIAN PENYALURAN KAMPANYE DONASI ({len(c_dists)} Penyaluran, {rp(don_dist_total)})")
+        cd_cols = [("Tanggal", 22, "C"), ("Kampanye", 50, "L"), ("Keterangan Penyaluran", usable_w - 104, "L"), ("Nominal (Rp)", 32, "R")]
+        pdf.set_fill_color(6, 95, 70)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Times", "B", 8.5)
+        for h_txt, w, al in cd_cols:
+            pdf.cell(w, 6.5, h_txt, border=1, align=al, fill=True)
+        pdf.ln()
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("Times", "", 8.5)
+        for cd in c_dists:
+            pdf.cell(cd_cols[0][1], 6, safe_txt(cd["realization_date"], 12), border=1, align="C")
+            pdf.cell(cd_cols[1][1], 6, safe_txt(cd["campaign_title"], 30), border=1)
+            pdf.cell(cd_cols[2][1], 6, safe_txt(cd["description"], 48), border=1)
+            pdf.cell(cd_cols[3][1], 6, rp(cd["amount_used"]), border=1, align="R")
+            pdf.ln()
+
+    # 6. Rincian Distribusi Daging Qurban
+    q_dists = rf["qurban"].get("distributions", [])
+    if q_dists:
+        section_title(f"6. RINCIAN DISTRIBUSI DAGING QURBAN ({q_dist_cnt} Penyaluran, {q_dist_kg:.1f} kg, {q_dist_pkgs} paket)")
+        qd_cols = [("Tanggal", 22, "C"), ("Nama Penerima", 52, "L"), ("Alamat", usable_w - 114, "L"), ("Berat (kg)", 20, "R"), ("Paket", 20, "C")]
+        pdf.set_fill_color(6, 95, 70)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Times", "B", 8.5)
+        for h_txt, w, al in qd_cols:
+            pdf.cell(w, 6.5, h_txt, border=1, align=al, fill=True)
+        pdf.ln()
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("Times", "", 8.5)
+        for qd in q_dists:
+            pdf.cell(qd_cols[0][1], 6, safe_txt(qd["distributed_at"], 12), border=1, align="C")
+            pdf.cell(qd_cols[1][1], 6, safe_txt(qd["recipient_name"], 32), border=1)
+            pdf.cell(qd_cols[2][1], 6, safe_txt(qd["recipient_address"], 42), border=1)
+            pdf.cell(qd_cols[3][1], 6, f"{qd['weight_kg']:.1f} kg", border=1, align="R")
+            pdf.cell(qd_cols[4][1], 6, str(qd["package_count"]), border=1, align="C")
+            pdf.ln()
+
+    # 7. Rincian Distribusi Zakat (Uang & Beras)
+    z_dists = rf["zakat"].get("distributions", [])
+    if z_dists:
+        section_title(f"7. RINCIAN DISTRIBUSI ZAKAT ({len(z_dists)} Penerima)")
+        zd_cols = [("Tanggal", 22, "C"), ("Nama Mustahik", 54, "L"), ("Asnaf", usable_w - 126, "L"), ("Uang (Rp)", 28, "R"), ("Beras (kg)", 22, "R")]
+        pdf.set_fill_color(6, 95, 70)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Times", "B", 8.5)
+        for h_txt, w, al in zd_cols:
+            pdf.cell(w, 6.5, h_txt, border=1, align=al, fill=True)
+        pdf.ln()
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("Times", "", 8.5)
+        for zd in z_dists:
+            pdf.cell(zd_cols[0][1], 6, safe_txt(zd["distributed_at"], 12), border=1, align="C")
+            pdf.cell(zd_cols[1][1], 6, safe_txt(zd["mustahik_name"], 34), border=1)
+            pdf.cell(zd_cols[2][1], 6, safe_txt(zd["asnaf_category"], 28), border=1)
+            pdf.cell(zd_cols[3][1], 6, rp(zd["amount"]) if zd["amount"] > 0 else "-", border=1, align="R")
+            pdf.cell(zd_cols[4][1], 6, f"{zd['rice_kg']:.1f} kg" if zd["rice_kg"] > 0 else "-", border=1, align="R")
+            pdf.ln()
 
     # Blok Tanda Tangan Resmi
     if pdf.get_y() > 235:
@@ -3574,7 +4983,7 @@ def export_finance_pdf(
     return StreamingResponse(
         buf,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename={fname}"},
+        headers={"Content-Disposition": f"inline; filename={fname}"},
     )
 
 
@@ -3692,12 +5101,11 @@ def export_finance_excel(
         "RINGKASAN SALDO KAS OPERASIONAL",
         ["Pos Keuangan", "Jumlah (Rp)"],
         [
-            ["Saldo Awal Periode", report["opening_balance"]],
             ["Total Pemasukan Kas (Terverifikasi)", report["total_income"]],
             ["Total Pengeluaran Kas (Terverifikasi)", report["total_expense"]],
         ],
         money_cols=[2],
-        extra_footer=[["Saldo Akhir Kas Operasional", "=B5+B6-B7"]],
+        extra_footer=[["Saldo Akhir Kas Operasional", "=B5-B6"]],
     )
 
     # Sheet 2: Mutasi Transaksi Kas
@@ -3738,22 +5146,101 @@ def export_finance_excel(
         sum_cols=[3, 4],
     )
 
-    # Sheet 4: Dana Terikat / Amanah (ISAK 35)
+    # Sheet 4: Dana Terikat / Amanah — UANG (Rp saja)
     rf = report["restricted_funds"]
-    ws3 = wb.create_sheet("Dana Terikat (Amanah)")
+    ws3 = wb.create_sheet("Dana Terikat (Uang)")
+    q_dist_kg = float(rf["qurban"].get("total_distributed_kg", 0))
+    q_dist_cnt = int(rf["qurban"].get("dist_count", 0))
+    q_dist_pkgs = int(rf["qurban"].get("total_packages", 0))
+    q_total_kg = float(rf["qurban"].get("total_meat_kg", 0))
+    q_rem_kg = float(rf["qurban"].get("remaining_meat_kg", 0))
+    q_animal_cnt = int(rf["qurban"].get("animal_count", 0))
+    don_dist_total = float(rf["donations"].get("total_distributed", 0))
+    don_rem_total = float(rf["donations"].get("remaining_amount", 0))
     rf_rows = [
-        ["Kampanye Donasi Masjid", rf["donations"]["total_collected"], 0.0, f"{rf['donations']['campaign_count']} kampanye aktif"],
-        ["Dana Zakat (Uang)", rf["zakat"]["total_collected"], rf["zakat"]["total_distributed"], f"Sisa amanah: Rp {rf['zakat']['remaining_amount']:,.0f}"],
-        ["Dana Zakat (Beras)", f"{rf['zakat']['rice_collected_kg']:.1f} kg", f"{rf['zakat']['rice_distributed_kg']:.1f} kg", f"{rf['zakat']['tx_count']} trx masuk / {rf['zakat']['dist_count']} salur"],
-        ["Dana Qurban", rf["qurban"]["total_collected"], 0.0, f"{rf['qurban']['participants_count']} peserta ({rf['qurban']['total_shares']} bagian)"],
+        ["Kampanye Donasi Masjid (Total)", float(rf["donations"]["total_collected"]), don_dist_total, f"Sisa: Rp {don_rem_total:,.0f}"],
     ]
+    for camp in rf["donations"].get("campaigns", []):
+        rf_rows.append([f"  - {camp['title']}", float(camp["collected_amount"]), float(camp.get("disbursed_amount", 0)), f"Sisa: Rp {float(camp.get('remaining_amount', 0)):,.0f}"])
+    rf_rows.extend([
+        ["Dana Zakat (Uang)", float(rf["zakat"]["total_collected"]), float(rf["zakat"]["total_distributed"]), f"Sisa amanah: Rp {rf['zakat']['remaining_amount']:,.0f}"],
+        ["Dana Qurban (Uang Pendaftaran)", float(rf["qurban"]["total_collected"]), 0.0, f"Dikonversi beli hewan ({q_animal_cnt} ekor, {rf['qurban']['participants_count']} peserta)"],
+    ])
     write_sheet(
         ws3,
-        "REKAPITULASI DANA TERIKAT / AMANAH (TERPISAH DARI KAS OPERASIONAL)",
-        ["Program Dana Terikat", "Terkumpul", "Tersalurkan", "Keterangan"],
+        "REKAPITULASI DANA TERIKAT / AMANAH - UANG (TERPISAH DARI KAS OPERASIONAL)",
+        ["Program Dana Terikat (Uang)", "Terkumpul (Rp)", "Tersalurkan (Rp)", "Keterangan"],
         rf_rows,
         money_cols=[2, 3],
     )
+
+    # Sheet 5: Distribusi Barang / Non-Tunai (kg & paket saja, tanpa format Rp)
+    ws4 = wb.create_sheet("Distribusi Barang")
+    z_rice_rem = float(rf["zakat"].get("rice_remaining_kg", 0))
+    brg_rows = [
+        ["Zakat Fitrah (Beras)", f"{rf['zakat']['rice_collected_kg']:.1f} kg", f"{rf['zakat']['rice_distributed_kg']:.1f} kg", f"Sisa: {z_rice_rem:.1f} kg"],
+        ["Daging Qurban", f"{q_total_kg:.1f} kg ({q_animal_cnt} ekor)", f"{q_dist_kg:.1f} kg ({q_dist_pkgs} paket)" if q_dist_cnt > 0 else "0.0 kg", f"Sisa: {q_rem_kg:.1f} kg"],
+    ]
+    write_sheet(
+        ws4,
+        "REKAPITULASI DISTRIBUSI BARANG / NON-TUNAI (BERAS & DAGING QURBAN)",
+        ["Jenis Barang", "Masuk / Stok", "Tersalurkan", "Sisa / Keterangan"],
+        brg_rows,
+        money_cols=[],
+    )
+
+    # Sheet 6: Rincian Distribusi Daging Qurban
+    ws5 = wb.create_sheet("Distribusi Qurban")
+    qd_rows = [
+        [
+            qd["distributed_at"],
+            qd["recipient_name"],
+            qd["recipient_address"],
+            float(qd["weight_kg"]),
+            int(qd["package_count"]),
+        ]
+        for qd in rf["qurban"].get("distributions", [])
+    ]
+    write_sheet(
+        ws5,
+        f"RINCIAN DISTRIBUSI DAGING QURBAN ({q_dist_cnt} PENYALURAN, {q_dist_kg:.1f} KG)",
+        ["Tanggal", "Nama Penerima", "Alamat", "Berat (kg)", "Jumlah Paket"],
+        qd_rows,
+        money_cols=[],
+        sum_cols=[4, 5],
+    )
+
+    # Sheet 7: Rincian Distribusi Zakat (Uang & Beras)
+    ws6 = wb.create_sheet("Distribusi Zakat")
+    zd_rows = [
+        [
+            zd["distributed_at"],
+            zd["mustahik_name"],
+            zd["asnaf_category"],
+            float(zd["amount"]),
+            float(zd["rice_kg"]),
+        ]
+        for zd in rf["zakat"].get("distributions", [])
+    ]
+    write_sheet(
+        ws6,
+        f"RINCIAN DISTRIBUSI ZAKAT ({len(zd_rows)} PENERIMA)",
+        ["Tanggal", "Nama Mustahik", "Kategori / Asnaf", "Nominal Uang (Rp)", "Berat Beras (kg)"],
+        zd_rows,
+        money_cols=[4],
+        sum_cols=[4, 5],
+    )
+
+    # Tambahkan blok tanda tangan di Sheet 1 (Ringkasan Kas)
+    sign_date = _format_id_date(now_dt)
+    sign_r = 11
+    ws0.cell(row=sign_r, column=1, value=f"Cisoka, {sign_date}").font = body_font
+    ws0.cell(row=sign_r + 1, column=1, value="Mengetahui,").font = body_font
+    ws0.cell(row=sign_r + 1, column=2, value="Dibuat oleh,").font = body_font
+    ws0.cell(row=sign_r + 2, column=1, value="Ketua DKM Masjid BGC").font = Font(name="Calibri", size=10, bold=True)
+    ws0.cell(row=sign_r + 2, column=2, value="Bendahara Masjid BGC").font = Font(name="Calibri", size=10, bold=True)
+    ws0.cell(row=sign_r + 6, column=1, value="( _______________________ )").font = body_font
+    ws0.cell(row=sign_r + 6, column=2, value="( _______________________ )").font = body_font
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -1,5 +1,6 @@
 // Halaman detail isi pengumuman masjid.
 import 'package:flutter/material.dart';
+import '../../../Bersama/Komponen/InteraksiMikro.dart';
 import '../../../Inti/Tema/TemaAplikasi.dart';
 import '../../../Inti/Utilitas/FormatTanggal.dart';
 import '../Model/ModelPengumuman.dart';
@@ -38,12 +39,15 @@ class AnnouncementDetailScreen extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            Text(
-              announcement!.title,
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.primary,
+            SharedHero(
+              tag: 'ann_title_${announcement!.id}',
+              child: Text(
+                announcement!.title,
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.primary,
+                ),
               ),
             ),
             const Divider(height: 32),
